@@ -1,0 +1,60 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { activeLineIndex, parseLRC, parseTTML, parseTime } from "../src/ui/lib/lyrics-parse.ts";
+
+test("parseTime handles TTML/LRC time formats", () => {
+  assert.equal(parseTime("83.5"), 83.5);
+  assert.equal(parseTime("83.5s"), 83.5);
+  assert.equal(parseTime("1:23.5"), 83.5);
+  assert.equal(parseTime("00:01:23.500"), 83.5);
+  assert.equal(parseTime("1:02:03.4"), 3723.4);
+});
+
+test("word-synced TTML (syllable-lyrics)", () => {
+  const ttml = `<tt xmlns="http://www.w3.org/ns/ttml" itunes:timing="Word"><body><div>
+    <p begin="10.5" end="12.4"><span begin="10.5" end="10.9">Hel</span><span begin="10.9" end="11.3">lo</span> <span begin="11.4" end="12.4">world</span></p>
+    <p begin="13.0" end="15.0"><span begin="13.0" end="14.0">It&apos;s</span> <span begin="14.0" end="15.0">me</span><span ttm:role="x-bg"><span begin="14.5" end="15">(yeah)</span></span></p>
+  </div></body></tt>`;
+  const l = parseTTML(ttml)!;
+  assert.equal(l.sync, "word");
+  assert.equal(l.lines.length, 2);
+  assert.equal(l.lines[0].text, "Hello world");
+  assert.deepEqual(l.lines[0].words!.map((w) => w.text), ["Hel", "lo ", "world"]);
+  assert.equal(l.lines[0].words![2].start, 11.4);
+  assert.equal(l.lines[1].text, "It's me(yeah)");
+  assert.equal(l.lines[1].words!.at(-1)!.bg, true);
+});
+
+test("line-synced TTML", () => {
+  const ttml = `<tt><body><div><p begin="00:00:05.000" end="00:00:08.000">First line</p><p begin="00:00:08.500">Second &amp; last</p></div></body></tt>`;
+  const l = parseTTML(ttml)!;
+  assert.equal(l.sync, "line");
+  assert.equal(l.lines[1].text, "Second & last");
+  assert.equal(l.lines[0].start, 5);
+  assert.ok(l.lines[1].end > l.lines[1].start);
+});
+
+test("LRC with blank spacer lines and repeated stamps", () => {
+  const lrc = "[ar:Someone]\n[00:01.00]One\n[00:04.50]\n[00:06.00][00:20.00]Chorus\n[00:09.25]Two";
+  const l = parseLRC(lrc)!;
+  assert.equal(l.sync, "line");
+  assert.deepEqual(l.lines.map((x) => x.text), ["One", "Chorus", "Two", "Chorus"]);
+  assert.equal(l.lines[0].end, 4.5);
+  assert.equal(l.lines[1].start, 6);
+  assert.equal(l.lines[3].start, 20);
+});
+
+test("enhanced LRC word timing", () => {
+  const l = parseLRC("[00:10.00]<00:10.00>Hey <00:10.50>there <00:11.20>you")!;
+  assert.equal(l.sync, "word");
+  assert.deepEqual(l.lines[0].words!.map((w) => [w.text.trim(), w.start]), [["Hey", 10], ["there", 10.5], ["you", 11.2]]);
+  assert.equal(l.lines[0].words![0].end, 10.5);
+});
+
+test("activeLineIndex binary search", () => {
+  const lines = [0, 5, 10, 15].map((s) => ({ start: s, end: s + 4, text: String(s) }));
+  assert.equal(activeLineIndex(lines, -1), -1);
+  assert.equal(activeLineIndex(lines, 0), 0);
+  assert.equal(activeLineIndex(lines, 9.9), 1);
+  assert.equal(activeLineIndex(lines, 100), 3);
+});

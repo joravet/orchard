@@ -1,0 +1,141 @@
+/**
+ * Typed-ish wrappers around the Apple Music API endpoints Orchard uses.
+ * Library ids: playlists "p.", albums "l.", artists "r.", songs "i.".
+ * Catalog ids: playlists "pl.", numeric for albums/artists/songs.
+ */
+import { api, fetchAll, fetchPage, storefront } from "./bridge";
+import { fetchAllFast, isNotFound, withRetry } from "../lib/paging";
+import type { Resource } from "./types";
+
+export const isLibraryId = (id: string) => /^(p|l|r|i)\./.test(id);
+
+export type Collection = { meta: Resource; tracks: Resource[] };
+
+// --- Home -------------------------------------------------------------------
+
+export async function recentlyPlayed(): Promise<Resource[]> {
+  const page = await api("/v1/me/recent/played", { limit: 10 });
+  return page.data ?? [];
+}
+
+export async function recentlyAdded(): Promise<Resource[]> {
+  // This endpoint pages in 10s.
+  return fetchAll("/v1/me/library/recently-added", { limit: 10 }, { max: 30 });
+}
+
+// --- Library lists ------------------------------------------------------------
+
+export function libraryPlaylists(): Promise<Resource[]> {
+  return fetchAll("/v1/me/library/playlists");
+}
+
+export function librarySongsPage(offset: number) {
+  return fetchPage("/v1/me/library/songs", offset, { include: "albums" });
+}
+
+export function allLibrarySongs(onPage?: (soFar: Resource[]) => void): Promise<Resource[]> {
+  return fetchAllFast((path, params) => api(path, params), "/v1/me/library/songs", {}, { onProgress: onPage });
+}
+
+export function libraryAlbumsPage(offset: number) {
+  return fetchPage("/v1/me/library/albums", offset);
+}
+
+export function libraryArtistsPage(offset: number) {
+  return fetchPage("/v1/me/library/artists", offset);
+}
+
+// --- Collections --------------------------------------------------------------
+
+export type CollectionKind = "playlist" | "album";
+
+function collectionBase(kind: CollectionKind, id: string): string {
+  const lib = isLibraryId(id);
+  if (kind === "playlist") return lib ? `/v1/me/library/playlists/${id}` : `/v1/catalog/${storefront()}/playlists/${id}`;
+  return lib ? `/v1/me/library/albums/${id}` : `/v1/catalog/${storefront()}/albums/${id}`;
+}
+
+export async function getCollectionMeta(kind: CollectionKind, id: string): Promise<Resource> {
+  const base = collectionBase(kind, id);
+  let page;
+  if (isLibraryId(id)) {
+    page = await withRetry(() => api(base));
+  } else {
+    // Catalog items: also ask whether it's already in your library.
+    page = await api(base, { relate: "library" }).catch(() => withRetry(() => api(base)));
+  }
+  return page.data?.[0] ?? { id, type: kind === "playlist" ? "playlists" : "albums" };
+}
+
+/** All tracks, fetched in parallel pages. `onProgress` gets the list as it grows. */
+export async function getCollectionTracks(
+  kind: CollectionKind,
+  id: string,
+  onProgress?: (soFar: Resource[], total?: number) => void
+): Promise<Resource[]> {
+  try {
+    return await fetchAllFast((path, params) => api(path, params), `${collectionBase(kind, id)}/tracks`, {}, { onProgress });
+  } catch (err) {
+    // Empty library playlists return 404 on /tracks.
+    if (isNotFound(err)) return [];
+    throw err;
+  }
+}
+
+export async function getPlaylist(id: string, onProgress?: (soFar: Resource[]) => void): Promise<Collection> {
+  const [meta, tracks] = await Promise.all([getCollectionMeta("playlist", id), getCollectionTracks("playlist", id, onProgress)]);
+  return { meta, tracks };
+}
+
+export async function getAlbum(id: string): Promise<Collection> {
+  const [meta, tracks] = await Promise.all([getCollectionMeta("album", id), getCollectionTracks("album", id)]);
+  return { meta, tracks };
+}
+
+export type ArtistPage = { meta: Resource; topSongs: Resource[]; albums: Resource[] };
+
+export async function getArtist(id: string): Promise<ArtistPage> {
+  if (isLibraryId(id)) {
+    const metaPage = await api(`/v1/me/library/artists/${id}`);
+    const albums = await fetchAll(`/v1/me/library/artists/${id}/albums`);
+    return { meta: metaPage.data?.[0] ?? { id, type: "library-artists" }, topSongs: [], albums };
+  }
+  const page = await api(`/v1/catalog/${storefront()}/artists/${id}`, {
+    views: "top-songs,full-albums",
+    extend: "artistBio",
+  });
+  const meta = page.data?.[0] ?? { id, type: "artists" };
+  return {
+    meta,
+    topSongs: meta.views?.["top-songs"]?.data ?? [],
+    albums: meta.views?.["full-albums"]?.data ?? meta.relationships?.albums?.data ?? [],
+  };
+}
+
+// --- Search ---------------------------------------------------------------------
+
+export type SearchResults = {
+  songs: Resource[];
+  albums: Resource[];
+  artists: Resource[];
+  playlists: Resource[];
+  librarySongs: Resource[];
+  libraryPlaylists: Resource[];
+};
+
+export async function search(term: string): Promise<SearchResults> {
+  const [catalog, library] = await Promise.allSettled([
+    api(`/v1/catalog/${storefront()}/search`, { term, types: "songs,albums,artists,playlists", limit: 12 }),
+    api("/v1/me/library/search", { term, types: "library-songs,library-playlists", limit: 10 }),
+  ]);
+  const c = catalog.status === "fulfilled" ? catalog.value.results ?? {} : {};
+  const l = library.status === "fulfilled" ? library.value.results ?? {} : {};
+  return {
+    songs: c.songs?.data ?? [],
+    albums: c.albums?.data ?? [],
+    artists: c.artists?.data ?? [],
+    playlists: c.playlists?.data ?? [],
+    librarySongs: l["library-songs"]?.data ?? [],
+    libraryPlaylists: l["library-playlists"]?.data ?? [],
+  };
+}

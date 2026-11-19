@@ -1,0 +1,344 @@
+/**
+ * Your library playlists + a background index of which playlists contain each
+ * song (Apple's API has no "which playlists is this song in" endpoint).
+ *
+ * The index is built from the same cache the playlist pages use: cached
+ * playlists are indexed instantly, and only playlists whose lastModifiedDate
+ * changed are refetched. Edits made in Orchard update it immediately.
+ */
+import { api, fetchAll } from "../musickit/bridge";
+import { addTracksToPlaylist, createPlaylist, removeFromLibrary, removeTrackFromPlaylist, replacePlaylistTracks } from "../musickit/edit";
+import type { Resource } from "../musickit/types";
+import { cacheSet, slimTrack } from "../lib/cache";
+import { moveIndices } from "../lib/sort";
+import { MembershipIndex, libraryIdOf, sameSong, type Entry } from "../lib/ids";
+import { collectionUpdated, mutateCollection, readCache, revalidate } from "./collections";
+import { createStore, loadSetting, saveSetting } from "./store";
+
+export const libraryStore = createStore({
+  playlists: [] as Resource[],
+  loaded: false,
+  indexing: false,
+  indexedCount: 0,
+  /** Bumps whenever membership changes, so views re-render. */
+  version: 0,
+});
+
+const index = new MembershipIndex();
+
+let bumpTimer: ReturnType<typeof setTimeout> | undefined;
+function bump(): void {
+  clearTimeout(bumpTimer);
+  bumpTimer = setTimeout(() => {
+    const s = libraryStore.get();
+    libraryStore.set({
+      version: s.version + 1,
+      indexedCount: s.playlists.filter((p) => index.isIndexed(p.id)).length,
+    });
+  }, 60);
+}
+
+collectionUpdated.add((kind, id, value) => {
+  if (kind !== "playlist" || !isLibraryPlaylist(id)) return;
+  index.setPlaylist(id, value.tracks);
+  bump();
+});
+
+const isLibraryPlaylist = (id: string) => id.startsWith("p.");
+
+export const canEdit = (p: Resource | undefined) =>
+  !!p && isLibraryPlaylist(p.id) && (p.attributes as { canEdit?: boolean } | undefined)?.canEdit !== false;
+
+export async function loadPlaylists(): Promise<Resource[]> {
+  const playlists = await fetchAll("/v1/me/library/playlists");
+  libraryStore.set({ playlists, loaded: true });
+  return playlists;
+}
+
+let indexingStarted = false;
+
+/** Builds the membership index in the background (safe to call repeatedly). */
+export async function startIndexing(): Promise<void> {
+  if (indexingStarted) return;
+  indexingStarted = true;
+  libraryStore.set({ indexing: true });
+  try {
+    const playlists = libraryStore.get().loaded ? libraryStore.get().playlists : await loadPlaylists();
+    const editable = playlists.filter(canEdit);
+
+    // 1) Whatever is cached is indexed right away.
+    for (const p of editable) {
+      const cached = await readCache("playlist", p.id);
+      if (cached) index.setPlaylist(p.id, cached.tracks);
+    }
+    bump();
+
+    // 2) Refresh anything stale, a couple of playlists at a time.
+    let next = 0;
+    const worker = async () => {
+      while (next < editable.length) {
+        const p = editable[next++];
+        try {
+          const c = await revalidate("playlist", p.id, { knownMeta: p });
+          if (!index.isIndexed(p.id)) {
+            index.setPlaylist(p.id, c.tracks);
+            bump();
+          }
+        } catch (err) {
+          console.warn("[orchard] couldn't index playlist", p.attributes?.name, err);
+        }
+      }
+    };
+    await Promise.all([worker(), worker()]);
+  } finally {
+    libraryStore.set({ indexing: false });
+    bump();
+  }
+}
+
+export function isIndexed(playlistId: string): boolean {
+  return index.isIndexed(playlistId);
+}
+
+export function playlistsContaining(track: Resource): Map<string, Entry> {
+  return index.playlistsFor(track);
+}
+
+// ---------------------------------------------------------------------------
+// Edits
+// ---------------------------------------------------------------------------
+
+export async function addToPlaylist(playlistId: string, track: Resource): Promise<void> {
+  await addManyToPlaylist(playlistId, [track]);
+}
+
+/** Adds several songs at once (in order), in batches Apple accepts. */
+export async function addManyToPlaylist(playlistId: string, tracks: Resource[]): Promise<void> {
+  if (!tracks.length) return;
+  for (let i = 0; i < tracks.length; i += 100) {
+    await addTracksToPlaylist(playlistId, tracks.slice(i, i + 100));
+  }
+  await mutateCollection("playlist", playlistId, (list) => [...list, ...tracks.map((t) => ({ ...slimTrack(t), orchardPending: true }))]);
+  bump();
+  scheduleTailSync(playlistId);
+}
+
+// --- swap songs we just added (cached by Apple Music id) for their real library entries ---
+
+const isCatalogEntry = (t: Resource) => t.type === "songs" || /^\d+$/.test(t.id);
+/** Songs we appended locally and haven't confirmed with Apple yet. */
+const isPlaceholder = (t: Resource) => t.orchardPending === true;
+const catalogOf = (t: Resource) => t.attributes?.playParams?.catalogId ?? (isCatalogEntry(t) ? t.id : undefined);
+/** Playlists re-downloaded this session, so their entries are exactly what Apple has. */
+const verified = new Set<string>();
+
+async function refreshFromApple(playlistId: string): Promise<void> {
+  await revalidate("playlist", playlistId, { force: true });
+  verified.add(playlistId);
+}
+const tailTimers = new Map<string, ReturnType<typeof setTimeout>>();
+
+/**
+ * A few seconds after adding songs, read just the end of the playlist from
+ * Apple (where new songs go) and replace our placeholder entries with the
+ * real ones, so removing or reordering them later works right away.
+ */
+function scheduleTailSync(playlistId: string, attempt = 0): void {
+  clearTimeout(tailTimers.get(playlistId));
+  tailTimers.set(
+    playlistId,
+    setTimeout(() => {
+      void syncTail(playlistId).then(
+        (left) => left > 0 && attempt < 3 && scheduleTailSync(playlistId, attempt + 1),
+        (err) => console.warn("[orchard] couldn't sync newly added songs", err)
+      );
+    }, 3000 + attempt * 7000)
+  );
+}
+
+/** Returns how many placeholder entries are still left. */
+async function syncTail(playlistId: string): Promise<number> {
+  const cached = await readCache("playlist", playlistId);
+  if (!cached) return 0;
+  const first = cached.tracks.findIndex(isPlaceholder);
+  if (first < 0) return 0;
+  const real: Resource[] = [];
+  for (let offset = first; offset < cached.tracks.length + 100; offset += 100) {
+    const page = await api(`/v1/me/library/playlists/${playlistId}/tracks`, { offset, limit: 100 }).catch(() => null);
+    const data = page?.data ?? [];
+    real.push(...data);
+    if (data.length < 100) break;
+  }
+  const byCatalog = new Map<string, Resource[]>();
+  for (const r of real) {
+    const c = catalogOf(r);
+    if (c) byCatalog.set(c, [...(byCatalog.get(c) ?? []), r]);
+  }
+  let left = 0;
+  await mutateCollection("playlist", playlistId, (list) =>
+    list.map((t, i) => {
+      if (!isPlaceholder(t)) return t;
+      const c = catalogOf(t);
+      const match = (c && byCatalog.get(c)?.shift()) ?? (i >= first && real[i - first]?.attributes?.name === t.attributes?.name ? real[i - first] : undefined);
+      if (!match) {
+        left++;
+        return t;
+      }
+      return slimTrack(match);
+    })
+  );
+  bump();
+  return left;
+}
+
+/** A playlist entry Apple can delete: a library song id ("i.…"), not a catalog id. */
+const deletable = (e: Entry | undefined): e is Entry => !!e && e.type.startsWith("library-") && !/^\d+$/.test(e.id);
+/** After a re-download, a "songs" entry is real too: a playlist song that isn't in your library. */
+const deletableAfterRefresh = (e: Entry | undefined): e is Entry => !!e && (e.type === "songs" || deletable(e));
+
+/**
+ * Removes several songs from a playlist (each one's every occurrence).
+ *
+ * Songs added from Orchard are cached under their Apple Music (catalog) id
+ * until the playlist is next downloaded, and Apple can't delete by that id
+ * ("500 Unable to delete tracks"). If an entry isn't a library id, or Apple
+ * refuses, we re-download the playlist once to learn the real ids and retry.
+ */
+export async function removeManyFromPlaylist(playlistId: string, tracks: Resource[]): Promise<void> {
+  const done: Resource[] = [];
+  let refreshed = false;
+  const refresh = async () => {
+    if (refreshed) return;
+    refreshed = true;
+    await refreshFromApple(playlistId);
+  };
+  const entryFor = (track: Resource): Entry | undefined => {
+    const e = index.playlistsFor(track).get(playlistId);
+    if (deletable(e)) return e;
+    const lib = libraryIdOf(track);
+    return lib ? { id: lib, type: "library-songs" } : e;
+  };
+  try {
+    if (tracks.some((t) => !deletable(entryFor(t)))) await refresh();
+    for (const track of tracks) {
+      let entry = entryFor(track);
+      try {
+        if (!deletable(entry)) throw Object.assign(new Error("not a library entry"), { local: true });
+        await removeTrackFromPlaylist(playlistId, entry.id, entry.type);
+      } catch (err) {
+        if (refreshed && !(err as { local?: boolean }).local) throw err;
+        await refresh();
+        entry = entryFor(track);
+        if (!entry && !index.playlistsFor(track).has(playlistId)) {
+          done.push(track); // it's not in the playlist after all
+          continue;
+        }
+        if (!deletableAfterRefresh(entry)) throw new Error(`Apple hasn't finished syncing “${track.attributes?.name ?? "this song"}” yet. Try again in a minute.`);
+        await removeTrackFromPlaylist(playlistId, entry.id, entry.type);
+      }
+      done.push(track);
+    }
+  } finally {
+    if (done.length) {
+      await mutateCollection("playlist", playlistId, (list) => list.filter((t) => !done.some((d) => sameSong(t, d))));
+      bump();
+    }
+  }
+}
+
+export async function removeFromPlaylist(playlistId: string, track: Resource): Promise<void> {
+  await removeManyFromPlaylist(playlistId, [track]);
+}
+
+export async function newPlaylist(name: string, tracks: Resource[]): Promise<Resource | undefined> {
+  const created = await createPlaylist(name, tracks);
+  // A record of every playlist Orchard itself creates (localStorage "orchard.createdPlaylists"),
+  // so a playlist nobody remembers making can be traced.
+  const log = loadSetting<{ name: string; at: string; songs: number }[]>("createdPlaylists", []);
+  saveSetting("createdPlaylists", [...log, { name, at: new Date().toISOString(), songs: tracks.length }].slice(-100));
+  await loadPlaylists();
+  if (created) {
+    index.setPlaylist(created.id, tracks.map(slimTrack));
+    bump();
+  }
+  return created;
+}
+
+export async function removeSongFromLibrary(track: Resource): Promise<void> {
+  const inPlaylists = [...index.playlistsFor(track).keys()];
+  await removeFromLibrary(track);
+  await Promise.all(
+    inPlaylists.map((pid) => mutateCollection("playlist", pid, (tracks) => tracks.filter((t) => !sameSong(t, track))))
+  );
+  bump();
+}
+
+// ---------------------------------------------------------------------------
+// Reordering (drag and drop)
+// ---------------------------------------------------------------------------
+
+let lastReorder: { playlistId: string; before: Resource[] } | null = null;
+
+async function saveOrder(playlistId: string, order: Resource[]): Promise<void> {
+  // Send each entry back exactly as Apple listed it: library songs ("i.…")
+  // and, for songs that aren't in your library, Apple Music songs.
+  const entries = order.map((t) => ({ id: t.id, type: t.type }));
+  await replacePlaylistTracks(playlistId, entries);
+  await mutateCollection("playlist", playlistId, () => order);
+  bump();
+  // Make sure Apple kept every song (the whole list is replaced at once).
+  try {
+    const page = await api(`/v1/me/library/playlists/${playlistId}/tracks`, { limit: 1 });
+    const total = page.meta?.total;
+    if (total !== undefined && total !== order.length) {
+      console.warn("[orchard] reorder: Apple reports", total, "songs, expected", order.length);
+      await revalidate("playlist", playlistId, { force: true });
+    }
+  } catch {
+    /* verification is best-effort */
+  }
+}
+
+/**
+ * Move songs within a playlist. `from` / `to` are positions in the playlist's
+ * own order (see `moveIndices`). The previous order is kept for undo, and a
+ * backup is saved locally before anything is sent.
+ */
+export async function reorderPlaylist(playlistId: string, from: number[], to: number): Promise<void> {
+  let cached = await readCache("playlist", playlistId);
+  if (!cached) throw new Error("This playlist isn't loaded yet.");
+  // Songs added from Orchard need their real entries first.
+  if (cached.tracks.some(isPlaceholder)) {
+    await syncTail(playlistId);
+    cached = await readCache("playlist", playlistId);
+  }
+  // Still unconfirmed entries (or an older cache with Apple Music ids in it):
+  // re-download the playlist once so we send back exactly what Apple has.
+  if (!cached || cached.tracks.some(isPlaceholder) || (cached.tracks.some(isCatalogEntry) && !verified.has(playlistId))) {
+    const count = cached?.tracks.length;
+    await refreshFromApple(playlistId);
+    cached = await readCache("playlist", playlistId);
+    if (!cached) throw new Error("Couldn't load this playlist.");
+    if (count !== undefined && cached.tracks.length !== count) {
+      throw new Error("The playlist changed on Apple Music, so the list was refreshed. Try the move again.");
+    }
+  }
+  if (cached.tracks.some((t) => !t.type.startsWith("library-") && t.type !== "songs")) {
+    throw new Error("This playlist has items Orchard can't reorder (e.g. music videos).");
+  }
+  const before = cached.tracks;
+  const after = moveIndices(before, from, to);
+  if (after.every((t, i) => t === before[i])) return;
+  await cacheSet(`backup:order:${playlistId}`, { savedAt: Date.now(), tracks: before });
+  await saveOrder(playlistId, after);
+  lastReorder = { playlistId, before };
+}
+
+/** Undo the last move (Ctrl+Z). Returns false if there's nothing to undo here. */
+export async function undoReorder(playlistId: string): Promise<boolean> {
+  if (!lastReorder || lastReorder.playlistId !== playlistId) return false;
+  const { before } = lastReorder;
+  lastReorder = null;
+  await saveOrder(playlistId, before);
+  return true;
+}

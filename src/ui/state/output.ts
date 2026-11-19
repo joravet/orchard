@@ -1,0 +1,125 @@
+/**
+ * Audio output device selection (speakers, headphones, ...).
+ *
+ * MusicKit creates its own <audio>/<video> elements (not always in the DOM),
+ * so we hook HTMLMediaElement.play to route every element to the chosen
+ * device via setSinkId, and re-route known elements when the choice changes.
+ */
+import { createStore, loadSetting, saveSetting } from "./store";
+
+type SinkElement = HTMLMediaElement & { setSinkId?: (id: string) => Promise<void>; sinkId?: string };
+
+export const outputStore = createStore({
+  deviceId: loadSetting<string>("audioOutput", "default"),
+  devices: [] as { id: string; label: string }[],
+});
+
+const elements = new Set<SinkElement>();
+let installed = false;
+
+/** Called once for every media element MusicKit plays through (the audio engine hooks in here). */
+export const mediaElementListeners = new Set<(el: HTMLMediaElement) => void>();
+const announced = new WeakSet<HTMLMediaElement>();
+function announce(el: HTMLMediaElement): void {
+  if (announced.has(el)) return;
+  announced.add(el);
+  mediaElementListeners.forEach((l) => {
+    try {
+      l(el);
+    } catch (err) {
+      console.warn("[orchard] media element hook failed", err);
+    }
+  });
+}
+/** Every media element seen so far. */
+export const knownMediaElements = (): HTMLMediaElement[] => [...elements];
+
+const routing = new WeakMap<SinkElement, string>();
+function route(el: SinkElement): void {
+  const id = outputStore.get().deviceId;
+  // "default" is "" to the browser; comparing against "default" made this
+  // re-route on every play, and overlapping calls fail with AbortError.
+  const sink = id === "default" ? "" : id;
+  if (typeof el.setSinkId !== "function" || (el.sinkId ?? "") === sink || routing.get(el) === sink) return;
+  routing.set(el, sink);
+  el.setSinkId(sink)
+    .catch((err: unknown) => {
+      if ((err as { name?: string })?.name !== "AbortError") console.warn("[orchard] setSinkId failed", err);
+    })
+    .finally(() => routing.delete(el));
+}
+
+export function installOutputRouting(): void {
+  if (installed) return;
+  installed = true;
+  const proto = HTMLMediaElement.prototype;
+  const play = proto.play;
+  proto.play = function (this: SinkElement, ...args: []) {
+    elements.add(this);
+    route(this);
+    announce(this);
+    return play.apply(this, args);
+  };
+  document.querySelectorAll("audio, video").forEach((el) => elements.add(el as SinkElement));
+  // Songs uploaded to your library play from a plain URL (not Apple's usual
+  // stream). Load those as CORS requests (the main process adds the header),
+  // otherwise Web Audio is handed silence for them.
+  const desc = Object.getOwnPropertyDescriptor(HTMLMediaElement.prototype, "src");
+  if (desc?.set && desc.get) {
+    Object.defineProperty(HTMLMediaElement.prototype, "src", {
+      configurable: true,
+      enumerable: desc.enumerable,
+      get(this: HTMLMediaElement) {
+        return desc.get!.call(this);
+      },
+      set(this: HTMLMediaElement, v: string) {
+        try {
+          if (typeof v === "string" && /^https:/i.test(v) && this.crossOrigin == null && this.dataset.orchardDirect !== "1") {
+            this.crossOrigin = "use-credentials";
+            console.info("[orchard] direct audio URL (uploaded song?), loading with CORS:", new URL(v).hostname);
+          }
+        } catch {
+          /* ignore */
+        }
+        desc.set!.call(this, v);
+      },
+    });
+  }
+  navigator.mediaDevices?.addEventListener?.("devicechange", () => void refreshDevices());
+}
+
+/** The media element MusicKit is currently playing through, if we can see it. */
+export function activeMediaElement(): HTMLMediaElement | null {
+  let best: HTMLMediaElement | null = null;
+  const consider = (el: HTMLMediaElement) => {
+    if (!el.src && !el.srcObject && !el.currentSrc) return;
+    if (!best || (best.paused && !el.paused)) best = el;
+  };
+  elements.forEach(consider);
+  if (!best) document.querySelectorAll("audio, video").forEach((el) => consider(el as HTMLMediaElement));
+  return best;
+}
+
+export async function refreshDevices(): Promise<void> {
+  try {
+    const all = await navigator.mediaDevices.enumerateDevices();
+    let n = 0;
+    const devices = all
+      .filter((d) => d.kind === "audiooutput" && d.deviceId !== "communications")
+      .map((d) => ({
+        id: d.deviceId,
+        label: d.deviceId === "default" ? `System default${d.label ? ` (${d.label.replace(/^Default - /, "")})` : ""}` : d.label || `Speaker ${++n}`,
+      }));
+    if (!devices.some((d) => d.id === "default")) devices.unshift({ id: "default", label: "System default" });
+    outputStore.set({ devices });
+  } catch (err) {
+    console.warn("[orchard] can't list audio devices", err);
+    outputStore.set({ devices: [{ id: "default", label: "System default" }] });
+  }
+}
+
+export function setOutputDevice(id: string): void {
+  outputStore.set({ deviceId: id });
+  saveSetting("audioOutput", id);
+  elements.forEach(route);
+}
