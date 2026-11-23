@@ -11,6 +11,8 @@ import { navigate } from "../state/router";
 import { Artwork } from "../components/Artwork";
 import { notify, playTracks } from "../state/player";
 import { openPlaylistPicker } from "../components/PlaylistPicker";
+import { PlaylistSelect } from "../components/PlaylistSelect";
+import { Select } from "../components/Select";
 import { topCharts } from "../musickit/catalog";
 import type { Resource } from "../musickit/types";
 import { useAsync } from "../lib/hooks";
@@ -101,17 +103,10 @@ function ReleaseSettings() {
         they've released.
       </p>
       <div className="release-form">
-        <label className="field">
+        <div className="field">
           <span>Playlist</span>
-          <select value={config.playlistId ?? ""} onChange={(e) => setReleaseConfig({ playlistId: e.target.value || null })}>
-            <option value="">Choose a playlist…</option>
-            {options.map((p) => (
-              <option key={p.id} value={p.id}>
-                {p.attributes?.name}
-              </option>
-            ))}
-          </select>
-        </label>
+          <PlaylistSelect playlists={options} value={config.playlistId} onChange={(p) => setReleaseConfig({ playlistId: p.id })} />
+        </div>
         <label className="field">
           <span>Artists with at least</span>
           <input
@@ -123,16 +118,10 @@ function ReleaseSettings() {
           />
           <span>songs</span>
         </label>
-        <label className="field">
+        <div className="field">
           <span>Check every</span>
-          <select value={config.day} onChange={(e) => setReleaseConfig({ day: Number(e.target.value) })}>
-            {DAYS.map((d, i) => (
-              <option key={d} value={i}>
-                {d}
-              </option>
-            ))}
-          </select>
-        </label>
+          <Select ariaLabel="Check every" value={config.day} options={DAYS.map((d, i) => ({ value: i, label: d }))} onChange={(day) => setReleaseConfig({ day })} />
+        </div>
         <button
           className="btn btn-primary small-btn"
           disabled={!config.playlistId}

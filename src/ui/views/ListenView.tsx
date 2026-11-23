@@ -13,6 +13,7 @@ import { navigate } from "../state/router";
 import { useStore } from "../state/store";
 import { Artwork } from "../components/Artwork";
 import { closeModal, openModal } from "../components/Modal";
+import { Select } from "../components/Select";
 import { CheckCircle, Close, Play, Search, Sparkle } from "../components/icons";
 import { PageTitle } from "./common";
 
@@ -112,18 +113,14 @@ function ListCard({ a }: { a: ListArtist }) {
         {a.note ? <span title={a.note}> · {a.note}</span> : null}
       </div>
       <div className="listen-actions">
-        <select
+        <Select
+          size="sm"
           className={`status-select ${a.status}`}
           value={a.status}
-          onChange={(e) => updateListItem(a.key, { status: e.target.value as ListStatus })}
-          aria-label="Status"
-        >
-          {(Object.keys(STATUS_LABEL) as ListStatus[]).map((s) => (
-            <option key={s} value={s}>
-              {STATUS_LABEL[s]}
-            </option>
-          ))}
-        </select>
+          onChange={(status) => updateListItem(a.key, { status })}
+          ariaLabel={`Status for ${a.name}`}
+          options={(Object.keys(STATUS_LABEL) as ListStatus[]).map((s) => ({ value: s, label: STATUS_LABEL[s] }))}
+        />
         <button className="icon-btn tiny" title="Remove from list" onClick={() => removeFromList(a.key)}>
           <Close size={13} />
         </button>
@@ -287,7 +284,7 @@ const ROW = 68; // px per reel row
 const REEL_LEN = 46;
 const SPIN_MS = 4600;
 
-function openWheel(pool: ListArtist[]): void {
+export function openWheel(pool: ListArtist[]): void {
   openModal({ title: "Feeling lucky?", body: <SlotMachine pool={pool} /> });
 }
 

@@ -12,6 +12,7 @@ import { appearanceStore, setAppearance } from "../state/ambient";
 import { outputStore, refreshDevices, setOutputDevice } from "../state/output";
 import { EQ_BANDS, EQ_PRESETS, FADE_CONTEXTS, LOUDNESS_TARGETS, autoEqProfileUrl, parseAutoEqIndex, parseParametricEq, AUTOEQ_RAW, ESTIMATED_PROFILES, type AutoEqEntry } from "../lib/loudness";
 import { AudioIcon, EqIcon, FolderIcon, Gear, HeadphonesIcon, InfoIcon, PaletteIcon, UserIcon } from "../components/icons";
+import { Select } from "../components/Select";
 import { playbackPrefsStore, setPlaybackPrefs } from "../state/player";
 import { discordStore, setDiscord } from "../state/desktop";
 import { lastfmStore, refreshLastfm, setLastfmSettings } from "../state/lastfm";
@@ -220,13 +221,7 @@ function AudioSection() {
 
       <Group title="Output">
         <Row title="Audio output device" desc="Where Orchard plays.">
-          <select className="pill-select" value={deviceId} onChange={(e) => setOutputDevice(e.target.value)}>
-            {devices.map((d) => (
-              <option key={d.id} value={d.id}>
-                {d.label}
-              </option>
-            ))}
-          </select>
+          <Select ariaLabel="Audio output device" value={deviceId} options={devices.map((d) => ({ value: d.id, label: d.label }))} onChange={setOutputDevice} />
         </Row>
       </Group>
 
@@ -343,20 +338,15 @@ function EqSection() {
           <Switch on={s.eqOn} disabled={needsEngine} onChange={(eqOn) => set({ eqOn })} label="Equalizer" />
         </Row>
         <Row title="Preset" disabled={needsEngine}>
-          <select
-            className="pill-select"
+          <Select
+            ariaLabel="EQ preset"
             value={EQ_PRESETS[s.eqPreset] ? s.eqPreset : "Custom"}
             disabled={needsEngine}
-            onChange={(e) => {
-              const p = e.target.value;
+            options={[...Object.keys(EQ_PRESETS).map((p) => ({ value: p, label: p })), ...(EQ_PRESETS[s.eqPreset] ? [] : [{ value: "Custom", label: "Custom" }])]}
+            onChange={(p) => {
               if (EQ_PRESETS[p]) set({ eqPreset: p, eqGains: EQ_PRESETS[p], eqOn: true });
             }}
-          >
-            {Object.keys(EQ_PRESETS).map((p) => (
-              <option key={p}>{p}</option>
-            ))}
-            {!EQ_PRESETS[s.eqPreset] && <option>Custom</option>}
-          </select>
+          />
         </Row>
         <div className={`eq ${!s.eqOn || needsEngine ? "off" : ""}`}>
           {EQ_BANDS.map((f, i) => (

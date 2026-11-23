@@ -12,7 +12,8 @@ import { api, storefront } from "../musickit/bridge";
 import { useAsync } from "../lib/hooks";
 import { canEdit, loadPlaylists, reorderPlaylist, undoReorder } from "../state/membership";
 import { notify } from "../state/player";
-import { playTracks, shufflePlay } from "../state/player";
+import { playTracks, shufflePlay, sourceStore } from "../state/player";
+import { Select } from "../components/Select";
 import { navigate, setRouteTitle } from "../state/router";
 import { loadSetting, saveSetting } from "../state/store";
 import { Artwork } from "../components/Artwork";
@@ -196,29 +197,27 @@ export function CollectionView({ kind, id, highlight }: { kind: "playlist" | "al
         </div>
         {isPlaylist && (
           <div className="sort-controls">
-            <label className="select">
-              <span className="muted small">Sort</span>
-              <select value={sort.key} onChange={(e) => setSort({ key: e.target.value as SortKey, dir: defaultDir(e.target.value as SortKey) })}>
-                {SORT_OPTIONS.map((o) => (
-                  <option key={o.key} value={o.key} disabled={!sortAvailable(col.tracks, o.key)}>
-                    {o.label}
-                  </option>
-                ))}
-              </select>
-            </label>
-            <label className="select">
-              <select value={sort.dir} onChange={(e) => setSort({ ...sort, dir: e.target.value as "asc" | "desc" })}>
-                {(() => {
-                  const o = SORT_OPTIONS.find((x) => x.key === sort.key)!;
-                  return (
-                    <>
-                      <option value="asc">{o.asc}</option>
-                      <option value="desc">{o.desc}</option>
-                    </>
-                  );
-                })()}
-              </select>
-            </label>
+            <span className="muted small sort-label">Sort</span>
+            <Select
+              size="sm"
+              ariaLabel="Sort by"
+              value={sort.key}
+              options={SORT_OPTIONS.map((o) => ({ value: o.key, label: o.label, disabled: !sortAvailable(col.tracks, o.key) }))}
+              onChange={(key) => setSort({ key, dir: defaultDir(key) })}
+            />
+            <Select
+              size="sm"
+              ariaLabel="Sort direction"
+              value={sort.dir}
+              options={(() => {
+                const o = SORT_OPTIONS.find((x) => x.key === sort.key)!;
+                return [
+                  { value: "asc" as const, label: o.asc },
+                  { value: "desc" as const, label: o.desc },
+                ];
+              })()}
+              onChange={(dir) => setSort({ ...sort, dir })}
+            />
             <button className="icon-btn" onClick={col.refresh} title="Reload from Apple Music" aria-label="Reload">
               <Refresh size={15} />
             </button>
@@ -242,7 +241,15 @@ export function CollectionView({ kind, id, highlight }: { kind: "playlist" | "al
           onReorder={canReorder ? onReorder : undefined}
           popular={popular}
           // Play what you're looking at: the sorted list, or just the search matches.
-          onPlay={(index) => void playTracks(filtered ? shown : sorted, index, { context: kind })}
+          onPlay={(index) =>
+            void playTracks(filtered ? shown : sorted, index, {
+              context: kind,
+              source: id,
+              // Starting an album (not already playing it): in order, like Apple Music.
+              // Within the album you're already playing, keep whatever shuffle is set to.
+              ...(kind === "album" && sourceStore.get().id !== id ? { shuffle: false } : {}),
+            })
+          }
         />
       )}
       {!isPlaylist && col.complete && col.meta && (
@@ -335,13 +342,13 @@ function CollectionHeader({
         <div className="hero-actions">
           <button
             className="btn btn-primary"
-            onClick={() => void playTracks(playOrder, 0, { shuffle: false, context: kind as "album" | "playlist" })}
+            onClick={() => void playTracks(playOrder, 0, { shuffle: false, context: kind as "album" | "playlist", source: meta?.id })}
             disabled={!complete || !tracks.length}
             title={complete ? undefined : loadingLabel ?? undefined}
           >
             <Play size={15} /> Play
           </button>
-          <button className="btn" onClick={() => void shufflePlay(tracks, kind as "album" | "playlist")} disabled={!complete || !tracks.length}>
+          <button className="btn" onClick={() => void shufflePlay(tracks, kind as "album" | "playlist", meta?.id)} disabled={!complete || !tracks.length}>
             <Shuffle size={15} /> <span className="btn-label">Shuffle</span>
           </button>
           <button

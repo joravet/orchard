@@ -10,7 +10,7 @@
  */
 import { api, storefront } from "./bridge";
 import { catalogIdOf } from "../lib/ids";
-import { parseLRC, parseTTML, plainLyrics, type Lyrics } from "../lib/lyrics-parse";
+import { parseLRC, parseTTML, plainLyrics, splitComposers, type Lyrics } from "../lib/lyrics-parse";
 import { native } from "../native";
 import type { Resource } from "./types";
 
@@ -29,7 +29,12 @@ export async function getLyrics(track: Resource): Promise<Lyrics | null> {
     album: a.albumName ?? "",
     durationSec: Math.round((a.durationInMillis ?? 0) / 1000),
   };
-  const result = (await fromSidecar(track)) ?? (await fromApple(track)) ?? (await fromLrclib(meta));
+  let result = (await fromSidecar(track)) ?? (await fromApple(track)) ?? (await fromLrclib(meta));
+  // No credits in the lyrics themselves (LRCLIB, some Apple songs): use the song's composer field.
+  if (result && !result.writers?.length) {
+    const writers = splitComposers((a as { composerName?: string }).composerName);
+    if (writers.length) result = { ...result, writers };
+  }
   cache.set(key, result);
   log(result ? `found (${result.source}, ${result.sync}-synced, ${result.lines.length} lines)` : "none found", meta.title);
   return result;

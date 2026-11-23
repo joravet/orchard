@@ -56,7 +56,7 @@ Orchard needs no developer token.
 - **Dependencies:** `music-metadata` (local file tags and covers),
   `lucide-react`, `@fontsource-variable/inter`.
 - **Tests:** `node --test --experimental-strip-types test/*.test.ts`. There
-  are 68 tests, all passing. They cover pure logic in `src/ui/lib/*` only
+  are 70 tests, all passing. They cover pure logic in `src/ui/lib/*` only
   (`lib/playqueue.ts` holds the testable parts of the playback core).
 - **Lint:** `npm run lint` (ESLint, React hooks rules only; tsc covers the rest).
   Imports inside `lib/` used by tests need explicit `.ts` extensions.
@@ -106,7 +106,8 @@ src/ui/
               local.tsx (local library; renamed from .ts), releases.ts (New tab),
               discover.ts, listenlist.ts, lastfm.ts, ui.ts, router.ts,
               store.ts (createStore + loadSetting/saveSetting, key prefix
-              "orchard."), pins.ts, desktop.ts, ambient.ts
+              "orchard."), pins.ts, desktop.ts, ambient.ts, home.ts (Home
+              shelves cache + the user-chosen shuffle playlist)
   lib/        Pure logic: queue, ids (filter/membership), sort, paging, clock
               (smooth lyric clock), loudness (BS.1770, EQ presets, AutoEQ
               parse, ESTIMATED_PROFILES), listparse (CSV + buildReel),
@@ -328,6 +329,27 @@ test/         node:test unit tests
 - **Playlist deletion:** right-click in the sidebar, or the trash button in
   the header, with a red confirmation. Calls
   `DELETE /v1/me/library/playlists/{id}`.
+- **Home** is a launch pad: Shuffle <playlist he picked> (setting
+  `home.shufflePlaylist`; never matched by name, his is called "liked") and
+  Continue <restored song>, then one-row shelves (Recently Played, New
+  Releases, Listen List with Feeling lucky, Recently Added). Shelves render
+  from IndexedDB first and show an inline error with Try again.
+  `sourceStore` in player.ts records which collection the queue came from
+  (pass `source` to playTracks/shufflePlay) so its card shows an accent pause.
+- **Cards** (`MediaCard`): Open and Play are sibling buttons; Play is placed
+  over the art with `100cqw` (the card is a size container). Arrow keys move
+  between cards (`cardArrowKeys`).
+- **Dropdowns:** never use a native `<select>` (Windows draws its open list
+  white with washed-out text). Use `components/Select.tsx` (themed popover,
+  portalled to the shadow root, flips at window edges, keyboard + filter) or
+  `PlaylistSelect` for playlists.
+- **Narrow pages:** `.scroll > .page` is a size container. At the minimum
+  window with a side panel open the page is ~350px wide; the playlist header
+  stacks and the player bar sheds song actions via `@container` rules.
+- **Lyrics credits:** "Written by" comes from the TTML `<songwriter>` tags,
+  else the song's `composerName`, shown after the last line.
+- **Albums start in order:** clicking a song in an album you aren't already
+  playing turns shuffle off (`sourceStore` tells which collection is playing).
 - **Playlist creation** happens in exactly one place: PlaylistPicker's "New
   playlist" + Done (`membership.newPlaylist`). Each creation is logged to
   localStorage `orchard.createdPlaylists`.

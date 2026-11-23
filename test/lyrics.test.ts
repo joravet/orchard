@@ -58,3 +58,18 @@ test("activeLineIndex binary search", () => {
   assert.equal(activeLineIndex(lines, 9.9), 1);
   assert.equal(activeLineIndex(lines, 100), 3);
 });
+
+test("parseSongwriters: Apple TTML credits, decoded, unique, in order", async () => {
+  const { parseSongwriters, parseTTML } = await import("../src/ui/lib/lyrics-parse.ts");
+  const ttml = `<tt><head><metadata><iTunesMetadata><songwriters><songwriter>Dolores O&apos;Riordan</songwriter><songwriter>Noel Hogan</songwriter><songwriter>Noel Hogan</songwriter></songwriters></iTunesMetadata></metadata></head><body><div><p begin="1.0" end="2.0">Dream to me</p></div></body></tt>`;
+  assert.deepEqual(parseSongwriters(ttml), ["Dolores O'Riordan", "Noel Hogan"]);
+  assert.deepEqual(parseTTML(ttml)?.writers, ["Dolores O'Riordan", "Noel Hogan"]);
+  assert.equal(parseTTML(`<tt><body><p begin="1" end="2">x</p></body></tt>`)?.writers, undefined);
+});
+
+test("splitComposers: catalog composer field to names", async () => {
+  const { splitComposers } = await import("../src/ui/lib/lyrics-parse.ts");
+  assert.deepEqual(splitComposers("Dolores O'Riordan & Noel Hogan"), ["Dolores O'Riordan", "Noel Hogan"]);
+  assert.deepEqual(splitComposers("A, B & C / D"), ["A", "B", "C", "D"]);
+  assert.deepEqual(splitComposers(undefined), []);
+});

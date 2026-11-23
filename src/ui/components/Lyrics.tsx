@@ -97,7 +97,7 @@ export function LyricsView({ big, state }: { big?: boolean; state: State }) {
   const items = useMemo(() => (lyrics && synced ? withBreaks(lyrics.lines) : []), [lyrics, synced]);
 
   // Scroll position, owned by the animation loop (not React state).
-  const scroll = useRef({ y: 0, userAt: 0, offsets: [] as number[], height: 0, idx: -2, returning: false });
+  const scroll = useRef({ y: 0, userAt: 0, offsets: [] as number[], height: 0, end: 0, idx: -2, returning: false });
   // Clicked a line: show that line right away and hold it while the player
   // seeks (buffering takes a moment and the reported time wobbles meanwhile).
   const jumpRef = useRef<{ t: number; until: number } | null>(null);
@@ -140,6 +140,9 @@ export function LyricsView({ big, state }: { big?: boolean; state: State }) {
       els = [...vp.querySelectorAll<HTMLElement>(".lyric-line")];
       s.height = vp.clientHeight;
       s.offsets = els.map((el) => el.offsetTop);
+      // Bottom of the last block (the credits / source footer).
+      const last = els[els.length - 1];
+      s.end = last ? last.offsetTop + last.offsetHeight : 0;
       if (pos.length !== els.length) reset();
     };
 
@@ -198,7 +201,10 @@ export function LyricsView({ big, state }: { big?: boolean; state: State }) {
 
     // Never leave a blank gap above the first line (a song that just started).
     const targetFor = (idx: number) => Math.max(0, (s.offsets[Math.max(0, idx)] ?? 0) - anchor());
-    const maxY = () => Math.max(0, (s.offsets[s.offsets.length - 1] ?? 0) - anchor());
+    // Scrolling stops once the credits' bottom edge reaches the bottom of the
+    // panel (a little padding below), but never above where the song itself
+    // has scrolled to, so a wheel tick near the end doesn't yank it back.
+    const maxY = () => Math.max(0, s.end - s.height + 24, targetFor(s.idx));
 
     for (const el of els) el.style.transition = "color .4s, opacity .4s, background-color .2s, scale .55s cubic-bezier(0.22, 0.8, 0.26, 1)";
     measure();
@@ -214,7 +220,7 @@ export function LyricsView({ big, state }: { big?: boolean; state: State }) {
       e.preventDefault();
       s.userAt = performance.now();
       s.returning = false;
-      const y = Math.min(maxY() + s.height * 0.5, Math.max(0, s.y + e.deltaY));
+      const y = Math.min(maxY(), Math.max(0, s.y + e.deltaY));
       apply(y, false);
     };
     vp.addEventListener("wheel", onWheel, { passive: false });
@@ -286,7 +292,7 @@ export function LyricsView({ big, state }: { big?: boolean; state: State }) {
               {line.text || " "}
             </div>
           ))}
-          <div className="lyrics-source">Lyrics from {lyrics.source}</div>
+          <LyricsFooter lyrics={lyrics} />
         </div>
       </div>
     );
@@ -326,7 +332,7 @@ export function LyricsView({ big, state }: { big?: boolean; state: State }) {
             </div>
           );
         })}
-        <div className="lyric-line lyrics-source">Lyrics from {lyrics.source}</div>
+        <LyricsFooter lyrics={lyrics} synced />
       </div>
     </div>
   );
@@ -351,5 +357,20 @@ export function LyricsPanel() {
       </div>
       <LyricsView state={state} />
     </aside>
+  );
+}
+
+/** After the last line: songwriter credits (like Apple Music and Cider), then the source. */
+function LyricsFooter({ lyrics, synced }: { lyrics: Lyrics; synced?: boolean }) {
+  return (
+    <div className={`${synced ? "lyric-line " : ""}lyrics-source`}>
+      {!!lyrics.writers?.length && (
+        <div className="lyrics-credits">
+          <div className="lyrics-credits-label">Written by:</div>
+          <div>{lyrics.writers.join(", ")}</div>
+        </div>
+      )}
+      <div>Lyrics from {lyrics.source}</div>
+    </div>
   );
 }

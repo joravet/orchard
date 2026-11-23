@@ -51,20 +51,18 @@ export function shallowEqual(a: unknown, b: unknown): boolean {
  * queue sync and toast.
  */
 export function useStoreSelector<T extends object, S>(store: Store<T>, select: (state: T) => S, isEqual: (a: S, b: S) => boolean = shallowEqual): S {
-  const cache = useRef<{ state: T; value: S } | null>(null);
-  const selectRef = useRef(select);
-  selectRef.current = select;
+  // Cached per store state AND selector: a selector that reads props (e.g.
+  // "is *this* playlist playing?") must be re-run when the props change, even
+  // if the store didn't. isEqual keeps the returned value stable for React.
+  const cache = useRef<{ state: T; select: (state: T) => S; value: S } | null>(null);
   const getSnapshot = () => {
     const state = store.get();
     const c = cache.current;
-    if (c && c.state === state) return c.value;
-    const next = selectRef.current(state);
-    if (c && isEqual(c.value, next)) {
-      cache.current = { state, value: c.value };
-      return c.value;
-    }
-    cache.current = { state, value: next };
-    return next;
+    if (c && c.state === state && c.select === select) return c.value;
+    const next = select(state);
+    const value = c && isEqual(c.value, next) ? c.value : next;
+    cache.current = { state, select, value };
+    return value;
   };
   return useSyncExternalStore(store.subscribe, getSnapshot, getSnapshot);
 }

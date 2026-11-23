@@ -2,8 +2,8 @@ import type { ReactNode } from "react";
 
 export function Loading({ label }: { label?: string }) {
   return (
-    <div className="loading">
-      <div className="spinner" />
+    <div className="loading" role="status" aria-label={label ?? "Loading"}>
+      <div className="spinner" aria-hidden />
       {label && <div className="muted small">{label}</div>}
     </div>
   );
@@ -11,10 +11,14 @@ export function Loading({ label }: { label?: string }) {
 
 export function ErrorState({ error, onRetry }: { error: unknown; onRetry?: () => void }) {
   const msg = error instanceof Error ? error.message : String(error);
+  const offline = typeof navigator !== "undefined" && navigator.onLine === false;
   return (
-    <div className="empty">
-      <div>Something went wrong loading this page.</div>
-      <div className="muted small mono">{msg}</div>
+    <div className="empty" role="alert">
+      <div>Couldn't load this page.</div>
+      {/* The raw error stays out of the way: hover for it, or check the console. */}
+      <div className="muted small" title={msg}>
+        {offline ? "You're offline. It loads again when the connection is back." : "Apple Music didn't answer. Try again in a moment."}
+      </div>
       {onRetry && (
         <button className="btn" onClick={onRetry}>
           Try again

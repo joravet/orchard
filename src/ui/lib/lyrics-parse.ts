@@ -11,6 +11,8 @@ export type Lyrics = {
   /** "word" = each word timed, "line" = each line timed, "none" = plain text. */
   sync: "word" | "line" | "none";
   source: string;
+  /** Songwriter credits ("Written by"), shown after the last line. */
+  writers?: string[];
 };
 
 /** "1:23.456", "83.456", "83.456s", "00:01:23.456", "1:02:03.4" -> seconds */
@@ -87,7 +89,24 @@ export function parseTTML(ttml: string, source = "Apple Music"): Lyrics | null {
   if (!lines.length) return null;
   const sync = anyWordTiming ? "word" : anyLineTiming ? "line" : "none";
   if (sync !== "none") fillEnds(lines);
-  return { lines, sync, source };
+  const writers = parseSongwriters(ttml);
+  return { lines, sync, source, ...(writers.length ? { writers } : {}) };
+}
+
+/** Apple's TTML lists credits as <songwriters><songwriter>Name</songwriter>…; unique, in order. */
+export function parseSongwriters(ttml: string): string[] {
+  const out: string[] = [];
+  for (const m of ttml.matchAll(/<songwriter\b[^>]*>([\s\S]*?)<\/songwriter>/gi)) {
+    const name = decode(m[1].replace(/<[^>]+>/g, "")).trim();
+    if (name && !out.includes(name)) out.push(name);
+  }
+  return out;
+}
+
+/** A catalog "composerName" ("A, B & C") as a list. */
+export function splitComposers(composer: string | undefined): string[] {
+  if (!composer) return [];
+  return [...new Set(composer.split(/\s*(?:,|&|\/|;)\s*/).map((s) => s.trim()).filter(Boolean))];
 }
 
 /** Parses LRC (optionally "enhanced" with <mm:ss.xx> word stamps). */

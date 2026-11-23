@@ -76,6 +76,11 @@ export const playerStore = createStore<PlayerState>({
   notice: null,
 });
 
+/** Which playlist/album the current queue was started from (cards show it as playing). */
+export const sourceStore = createStore<{ id: string | null }>({ id: loadSetting<string | null>("playSource", null) });
+// Kept with the session, so after a restart the restored queue's card still shows it's playing.
+sourceStore.subscribe(() => saveSetting("playSource", sourceStore.get().id));
+
 /** Time updates ~4x/sec, so they live in their own store to avoid re-rendering the app. */
 export const timeStore = createStore({ time: 0, duration: 0 });
 
@@ -199,9 +204,10 @@ export function setContext(context: PlayContext): void {
 export async function playTracks(
   tracks: Resource[],
   startIndex = 0,
-  opts: { shuffle?: boolean; context?: PlayContext } = {}
+  opts: { shuffle?: boolean; context?: PlayContext; /** playlist/album id the tracks came from */ source?: string } = {}
 ): Promise<void> {
   cancelNetRecovery();
+  sourceStore.set({ id: opts.source ?? null });
   pendingSeek = null; // a restored session's position belongs to that song only
   restoredStart = null;
   noteUserChange();
@@ -235,6 +241,7 @@ export async function playStation(stationId: string): Promise<void> {
   holdPlaying();
   stopLocal();
   setContext("station");
+  sourceStore.set({ id: null });
   currentContext = null;
   const m = mk();
   await m.setQueue({ station: stationId, startPlaying: true });
@@ -242,11 +249,11 @@ export async function playStation(stationId: string): Promise<void> {
 }
 
 /** "Shuffle" button: random start + shuffled order. */
-export function shufflePlay(tracks: Resource[], context?: PlayContext): Promise<void> {
+export function shufflePlay(tracks: Resource[], context?: PlayContext, source?: string): Promise<void> {
   const playable = tracks.filter((t) => t.attributes?.playParams);
-  if (!playable.length) return playTracks(tracks, 0, { context });
+  if (!playable.length) return playTracks(tracks, 0, { context, source });
   const pick = playable[Math.floor(Math.random() * playable.length)];
-  return playTracks(tracks, tracks.indexOf(pick), { shuffle: true, context });
+  return playTracks(tracks, tracks.indexOf(pick), { shuffle: true, context, source });
 }
 
 export async function playNext(track: Resource): Promise<void> {

@@ -1427,7 +1427,7 @@ h3 {
     --cols: 44px minmax(0, 1fr) 34px 64px;
   }
   .tracklist.with-album .c-album,
-  .tracklist.with-album .track-head > span:nth-child(3) {
+  .tracklist.with-album .track-head > :nth-child(3) {
     display: none;
   }
 }
@@ -2747,7 +2747,7 @@ h3 {
   .find {
     width: 190px;
   }
-  .sort-controls .select > .muted {
+  .sort-controls .sort-label {
     display: none;
   }
 }

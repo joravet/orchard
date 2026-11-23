@@ -6,6 +6,8 @@
 import type { SVGProps } from "react";
 import {
   AudioLines,
+  Check as LCheck,
+  ChevronDown as LChevronDown,
   ChevronLeft as LChevronLeft,
   ChevronRight as LChevronRight,
   CirclePlus,
@@ -114,6 +116,8 @@ export const ListIcon = wrap(ListMusic);
 export const Gear = wrap(Settings);
 export const Refresh = wrap(RefreshCw);
 export const Close = wrap(X, { strokeWidth: 2 });
+export const Check = wrap(LCheck, { strokeWidth: 2.25 });
+export const ChevronDown = wrap(LChevronDown, { strokeWidth: 2 });
 export const Share = wrap(LShare);
 export const PlusCircle = wrap(CirclePlus);
 export const Filter = wrap(LSearch);

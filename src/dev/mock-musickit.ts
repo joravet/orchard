@@ -215,7 +215,9 @@ function mockTTML(s: Resource, words: boolean): string {
       lines.push(`<p begin="${t.toFixed(2)}" end="${(t + 4.8).toFixed(2)}">${spans}</p>`);
     } else lines.push(`<p begin="${t.toFixed(2)}" end="${(t + 4.8).toFixed(2)}">${ws.join(" ")}</p>`);
   }
-  return `<tt xmlns="http://www.w3.org/ns/ttml"><body><div>${lines.join("")}</div></body></tt>`;
+  // Credits the way Apple's TTML carries them (shown as "Written by" after the last line).
+  const credits = `<head><metadata><iTunesMetadata><songwriters><songwriter>${s.attributes?.artistName ?? "Unknown"}</songwriter><songwriter>Noel Hogan</songwriter></songwriters></iTunesMetadata></metadata></head>`;
+  return `<tt xmlns="http://www.w3.org/ns/ttml">${credits}<body><div>${lines.join("")}</div></body></tt>`;
 }
 const catPlaylists: Resource[] = ["Indie Essentials", "Chill Mix", "Today's Hits"].map((name, i) => ({
   id: `pl.cat${i}`,
