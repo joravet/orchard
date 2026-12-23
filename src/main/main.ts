@@ -594,6 +594,15 @@ function registerIpc(): void {
     });
     return { status: res.status, body: await res.text() };
   });
+  // Settings → About → Reset everything: sign-in cookies and Apple's caches.
+  // (The page itself clears Apple's local storage and databases first, keeping Orchard's own settings.)
+  ipcMain.handle("orchard:reset-session", async () => {
+    const ses = session.fromPartition(PARTITION);
+    await ses.clearStorageData({ storages: ["cookies", "cachestorage", "serviceworkers", "shadercache"] });
+    await ses.clearCache();
+    logEvent("reset everything: cookies and caches cleared");
+    return true;
+  });
   ipcMain.on("orchard:open-external", (_e, url: unknown) => {
     if (typeof url === "string") openExternalSafely(url);
   });

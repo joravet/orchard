@@ -26,17 +26,66 @@ let mockFolders = ["C:\\Users\\me\\Music\\Rips"];
 let toneUrl: string | null = null;
 (window as unknown as { __orchardLocalFileUrl: (p: string) => string }).__orchardLocalFileUrl = () => {
   if (toneUrl) return toneUrl;
-  const rate = 22050, n = rate * 2;
+  // 40 s (long enough for crossfade tests: real currentTime, real seeking).
+  const rate = 8000, n = rate * 40;
   const buf = new ArrayBuffer(44 + n * 2);
   const v = new DataView(buf);
   const str = (o: number, t: string) => [...t].forEach((c, i) => v.setUint8(o + i, c.charCodeAt(0)));
   str(0, "RIFF"); v.setUint32(4, 36 + n * 2, true); str(8, "WAVEfmt "); v.setUint32(16, 16, true); v.setUint16(20, 1, true); v.setUint16(22, 1, true);
   v.setUint32(24, rate, true); v.setUint32(28, rate * 2, true); v.setUint16(32, 2, true); v.setUint16(34, 16, true); str(36, "data"); v.setUint32(40, n * 2, true);
-  for (let i = 0; i < n; i++) v.setInt16(44 + i * 2, Math.round(Math.sin((2 * Math.PI * 330 * i) / rate) * 0.1 * 32767), true);
+  // A tone plus soft noise: like music, it never exactly repeats (crossfade alignment measures it).
+  let seed = 12345;
+  const noise = () => {
+    seed ^= seed << 13;
+    seed ^= seed >>> 17;
+    seed ^= seed << 5;
+    return ((seed >>> 0) / 4294967296) * 2 - 1;
+  };
+  for (let i = 0; i < n; i++) v.setInt16(44 + i * 2, Math.round((Math.sin((2 * Math.PI * 330 * i) / rate) * 0.08 + noise() * 0.03) * 32767), true);
   let bin = ""; const bytes = new Uint8Array(buf);
   for (let i = 0; i < bytes.length; i += 0x8000) bin += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
   toneUrl = `data:audio/wav;base64,${btoa(bin)}`;
   return toneUrl;
+};
+
+// The second player for true crossfades (the real one is a second MusicKit in
+// a hidden frame). A 660 Hz tone that reports the main player's position, so
+// it lines up at once; the orchestration (switch, fades, stop) is real.
+(window as unknown as { __orchardMockDeck: unknown }).__orchardMockDeck = (attach: (el: HTMLMediaElement) => void) => {
+  const rate = 8000, n = rate;
+  const buf = new ArrayBuffer(44 + n * 2);
+  const v = new DataView(buf);
+  const str = (o: number, t: string) => [...t].forEach((c, i) => v.setUint8(o + i, c.charCodeAt(0)));
+  str(0, "RIFF"); v.setUint32(4, 36 + n * 2, true); str(8, "WAVEfmt "); v.setUint32(16, 16, true); v.setUint16(20, 1, true); v.setUint16(22, 1, true);
+  v.setUint32(24, rate, true); v.setUint32(28, rate * 2, true); v.setUint16(32, 2, true); v.setUint16(34, 16, true); str(36, "data"); v.setUint32(40, n * 2, true);
+  for (let i = 0; i < n; i++) v.setInt16(44 + i * 2, Math.round(Math.sin((2 * Math.PI * 660 * i) / rate) * 0.1 * 32767), true);
+  let bin = ""; const bytes = new Uint8Array(buf);
+  for (let i = 0; i < bytes.length; i += 0x8000) bin += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+  const el = new Audio(`data:audio/wav;base64,${btoa(bin)}`);
+  el.loop = true;
+  el.dataset.orchardDeck = "1";
+  let on = false;
+  const w = window as unknown as { __mockDeckLog?: string[] };
+  w.__mockDeckLog = [];
+  return {
+    kind: "apple",
+    async start(src: { id?: string }) {
+      w.__mockDeckLog!.push(`start ${src.id}`);
+      attach(el);
+      await el.play();
+      on = true;
+    },
+    async seek() {},
+    time: () => (on ? instance.currentPlaybackTime : null),
+    duration: () => instance.currentPlaybackDuration,
+    playing: () => on,
+    setRate() {},
+    stop() {
+      if (on) w.__mockDeckLog!.push("stop");
+      el.pause();
+      on = false;
+    },
+  };
 };
 
 (window as unknown as { orchardNative: unknown }).orchardNative = {

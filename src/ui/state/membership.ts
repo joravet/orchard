@@ -9,7 +9,7 @@
 import { api, fetchAll } from "../musickit/bridge";
 import { addTracksToPlaylist, createPlaylist, removeFromLibrary, removeTrackFromPlaylist, replacePlaylistTracks } from "../musickit/edit";
 import type { Resource } from "../musickit/types";
-import { cacheSet, slimTrack } from "../lib/cache";
+import { cacheGet, cacheSet, slimTrack } from "../lib/cache";
 import { moveIndices } from "../lib/sort";
 import { MembershipIndex, libraryIdOf, sameSong, type Entry } from "../lib/ids";
 import { collectionUpdated, mutateCollection, readCache, revalidate } from "./collections";
@@ -18,6 +18,9 @@ import { createStore, loadSetting, saveSetting } from "./store";
 export const libraryStore = createStore({
   playlists: [] as Resource[],
   loaded: false,
+  /** Why the playlist list couldn't be refreshed (the last good list stays shown). */
+  error: null as string | null,
+  refreshing: false,
   indexing: false,
   indexedCount: 0,
   /** Bumps whenever membership changes, so views re-render. */
@@ -49,10 +52,32 @@ const isLibraryPlaylist = (id: string) => id.startsWith("p.");
 export const canEdit = (p: Resource | undefined) =>
   !!p && isLibraryPlaylist(p.id) && (p.attributes as { canEdit?: boolean } | undefined)?.canEdit !== false;
 
+const PLAYLISTS_KEY = "library.playlists.v1";
+let shownSaved = false;
+
+/**
+ * Your library playlists. The last good list is saved (IndexedDB) and shown
+ * right away, so a failed refresh never empties the sidebar; the error is
+ * shown instead (with Apple's status, e.g. "Apple Music 403 Forbidden").
+ */
 export async function loadPlaylists(): Promise<Resource[]> {
-  const playlists = await fetchAll("/v1/me/library/playlists");
-  libraryStore.set({ playlists, loaded: true });
-  return playlists;
+  if (!shownSaved && !libraryStore.get().loaded) {
+    shownSaved = true;
+    const saved = await cacheGet<Resource[]>(PLAYLISTS_KEY);
+    if (saved?.length && !libraryStore.get().loaded) libraryStore.set({ playlists: saved });
+  }
+  libraryStore.set({ refreshing: true });
+  try {
+    const playlists = await fetchAll("/v1/me/library/playlists");
+    libraryStore.set({ playlists, loaded: true, error: null, refreshing: false });
+    void cacheSet(PLAYLISTS_KEY, playlists);
+    return playlists;
+  } catch (err) {
+    const why = err instanceof Error ? err.message : String(err);
+    console.error("[orchard] couldn't load your playlists:", why);
+    libraryStore.set({ error: why, refreshing: false });
+    throw err;
+  }
 }
 
 let indexingStarted = false;
@@ -63,7 +88,9 @@ export async function startIndexing(): Promise<void> {
   indexingStarted = true;
   libraryStore.set({ indexing: true });
   try {
-    const playlists = libraryStore.get().loaded ? libraryStore.get().playlists : await loadPlaylists();
+    // If the list can't be refreshed, index the saved one (shown in the sidebar); with none, try again next time.
+    const playlists = libraryStore.get().loaded ? libraryStore.get().playlists : await loadPlaylists().catch(() => libraryStore.get().playlists);
+    if (!playlists.length) indexingStarted = false;
     const editable = playlists.filter(canEdit);
 
     // 1) Whatever is cached is indexed right away.
@@ -79,7 +106,7 @@ export async function startIndexing(): Promise<void> {
       while (next < editable.length) {
         const p = editable[next++];
         try {
-          const c = await revalidate("playlist", p.id, { knownMeta: p });
+          const c = await revalidate("playlist", p.id, { knownMeta: p, background: true });
           if (!index.isIndexed(p.id)) {
             index.setPlaylist(p.id, c.tracks);
             bump();
@@ -256,7 +283,8 @@ export async function newPlaylist(name: string, tracks: Resource[]): Promise<Res
   // so a playlist nobody remembers making can be traced.
   const log = loadSetting<{ name: string; at: string; songs: number }[]>("createdPlaylists", []);
   saveSetting("createdPlaylists", [...log, { name, at: new Date().toISOString(), songs: tracks.length }].slice(-100));
-  await loadPlaylists();
+  // The playlist exists now; a failed list refresh shows in the sidebar, it doesn't undo the creation.
+  await loadPlaylists().catch(() => {});
   if (created) {
     index.setPlaylist(created.id, tracks.map(slimTrack));
     bump();

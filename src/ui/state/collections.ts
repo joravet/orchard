@@ -15,23 +15,38 @@ import { getCollectionMeta, getCollectionTracks, type CollectionKind } from "../
 import type { Resource } from "../musickit/types";
 import { cacheGet, cacheSet, slimTrack } from "../lib/cache";
 
-export type Cached = { meta: Resource; tracks: Resource[]; savedAt: number };
+/**
+ * `loader`: how the songs were loaded. A copy from an older loader is
+ * reloaded once, when you open it, even if the playlist didn't change.
+ * Loader 3: a list must match the size Apple states for it (meta.total);
+ * earlier loaders could save a playlist cut short (his 11,527-song Liked
+ * was saved as 1,100, then 400, on a night Apple's library was unsettled).
+ */
+export type Cached = { meta: Resource; tracks: Resource[]; savedAt: number; loader?: number };
+const LOADER = 3;
 
 const memory = new Map<string, Cached>();
 const listeners = new Map<string, Set<(c: Cached) => void>>();
-const inflight = new Map<string, Promise<Cached>>();
+const inflight = new Map<string, { job: Promise<Cached>; background: boolean }>();
 
 export const keyFor = (kind: CollectionKind, id: string) => `v1:${kind}:${id}`;
 
 export const versionOf = (meta: Resource | undefined) =>
   (meta?.attributes as { lastModifiedDate?: string } | undefined)?.lastModifiedDate;
 
+/**
+ * A copy saved from a failed load: no details (just {id, type}) and no songs.
+ * Written while MusicKit's errors read as empty answers; never trust it.
+ */
+const isDamaged = (c: Cached | undefined) => !!c && !c.meta?.attributes && !c.tracks?.length;
+
 export async function readCache(kind: CollectionKind, id: string): Promise<Cached | undefined> {
   const key = keyFor(kind, id);
   const hit = memory.get(key);
   if (hit) return hit;
   const stored = await cacheGet<Cached>(key);
-  if (stored) memory.set(key, stored);
+  if (!stored || isDamaged(stored)) return undefined;
+  memory.set(key, stored);
   return stored;
 }
 
@@ -60,24 +75,35 @@ export function subscribeCollection(kind: CollectionKind, id: string, fn: (c: Ca
 export function revalidate(
   kind: CollectionKind,
   id: string,
-  opts: { knownMeta?: Resource; force?: boolean; onProgress?: (soFar: Resource[], total?: number) => void } = {}
+  opts: { knownMeta?: Resource; force?: boolean; background?: boolean; onProgress?: (soFar: Resource[], total?: number) => void } = {}
 ): Promise<Cached> {
   const key = keyFor(kind, id);
   const running = inflight.get(key);
-  if (running && !opts.force) return running;
+  // Share a load already running, unless it's a slow background one and you're looking at this playlist.
+  if (running && !opts.force && (opts.background || !running.background)) return running.job;
 
   const job = (async () => {
     const cached = await readCache(kind, id);
-    const meta = opts.knownMeta ?? (await getCollectionMeta(kind, id));
+    const meta = opts.knownMeta ?? (await getCollectionMeta(kind, id, opts.background));
     const v = versionOf(meta);
-    if (!opts.force && cached && v && v === versionOf(cached.meta)) return cached;
-    const tracks = await getCollectionTracks(kind, id, opts.onProgress);
-    const value: Cached = { meta, tracks: tracks.map(slimTrack), savedAt: Date.now() };
+    // Unchanged playlist: keep the saved copy. A copy saved by an older loader
+    // is reloaded once, but only when you open it, never in the background.
+    if (!opts.force && cached && v && v === versionOf(cached.meta) && (opts.background || cached.loader === LOADER)) return cached;
+    const tracks = await getCollectionTracks(kind, id, opts.onProgress, opts.background);
+    // Never swap a full copy for an empty list unless Apple says the playlist
+    // itself changed (a new lastModifiedDate). An empty answer otherwise means
+    // something went wrong, and wiping the songs would hide that.
+    if (!tracks.length && cached?.tracks.length && !(v && v !== versionOf(cached.meta))) {
+      console.warn(`[orchard] ${kind} ${id}: Apple returned no songs but nothing changed; keeping the ${cached.tracks.length} saved songs`);
+      return cached;
+    }
+    if (!meta.attributes && !tracks.length) throw new Error(`Apple Music returned nothing for ${kind} ${id}`);
+    const value: Cached = { meta, tracks: tracks.map(slimTrack), savedAt: Date.now(), loader: LOADER };
     publish(kind, id, value);
     return value;
   })();
-  inflight.set(key, job);
-  job.finally(() => inflight.get(key) === job && inflight.delete(key)).catch(() => {});
+  inflight.set(key, { job, background: !!opts.background });
+  job.finally(() => inflight.get(key)?.job === job && inflight.delete(key)).catch(() => {});
   return job;
 }
 

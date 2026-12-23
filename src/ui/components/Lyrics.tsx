@@ -149,6 +149,7 @@ export function LyricsView({ big, state }: { big?: boolean; state: State }) {
     /** Scroll to y. Animated moves start line by line from `from` downward (Apple's ripple). */
     const apply = (y: number, animate: boolean, from = 0) => {
       s.y = y;
+      vp.classList.toggle("at-top", y <= 0.5);
       const now = performance.now();
       els.forEach((_el, i) => {
         if (!animate) {
@@ -199,8 +200,12 @@ export function LyricsView({ big, state }: { big?: boolean; state: State }) {
       }
     };
 
-    // Never leave a blank gap above the first line (a song that just started).
-    const targetFor = (idx: number) => Math.max(0, (s.offsets[Math.max(0, idx)] ?? 0) - anchor());
+    // The list never sits below the top (no gap above the first line). The
+    // panel's top edge fades lines out as they scroll away (CSS mask); while
+    // the list is at the very top there's nothing above to fade, so the fade
+    // is switched off ("at-top") and the first line is fully visible.
+    const minY = () => 0;
+    const targetFor = (idx: number) => Math.max(minY(), (s.offsets[Math.max(0, idx)] ?? 0) - anchor());
     // Scrolling stops once the credits' bottom edge reaches the bottom of the
     // panel (a little padding below), but never above where the song itself
     // has scrolled to, so a wheel tick near the end doesn't yank it back.
@@ -220,7 +225,7 @@ export function LyricsView({ big, state }: { big?: boolean; state: State }) {
       e.preventDefault();
       s.userAt = performance.now();
       s.returning = false;
-      const y = Math.min(maxY(), Math.max(0, s.y + e.deltaY));
+      const y = Math.min(maxY(), Math.max(minY(), s.y + e.deltaY));
       apply(y, false);
     };
     vp.addEventListener("wheel", onWheel, { passive: false });
@@ -285,7 +290,7 @@ export function LyricsView({ big, state }: { big?: boolean; state: State }) {
 
   if (!synced) {
     return (
-      <div className={`lyrics plain ${big ? "big" : ""}`}>
+      <div className={`lyrics plain at-top ${big ? "big" : ""}`} onScroll={(e) => e.currentTarget.classList.toggle("at-top", e.currentTarget.scrollTop <= 0)}>
         <div className="lyrics-list">
           {lyrics.lines.map((line, i) => (
             <div key={i} className="lyric-line">

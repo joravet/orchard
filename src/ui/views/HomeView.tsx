@@ -19,6 +19,8 @@ import { useLocalArtFor } from "../state/local";
 import { libraryStore } from "../state/membership";
 import { notify, playerStore, playTracks, shufflePlay, sourceStore, timeStore, togglePlay } from "../state/player";
 import { releasesStore } from "../state/releases";
+import { socialStore } from "../state/social";
+import { friendsListening } from "../lib/social";
 import { navigate } from "../state/router";
 import { useStore, useStoreSelector } from "../state/store";
 import { openWheel } from "./ListenView";
@@ -28,6 +30,8 @@ export function HomeView() {
   const { played, added } = useStore(homeStore);
   const releases = useStoreSelector(releasesStore, (s) => s.results);
   const listItems = useStoreSelector(listStore, (s) => s.items);
+  const following = useStoreSelector(socialStore, (s) => s.following);
+  const friendItems = useMemo(() => friendsListening(following, 14), [following]);
 
   const newReleases = useMemo(() => [...releases].sort((a, b) => b.releaseDate.localeCompare(a.releaseDate)).slice(0, 14).map(releaseResource), [releases]);
   const todo = useMemo(() => listItems.filter((x) => x.status === "todo"), [listItems]);
@@ -49,6 +53,15 @@ export function HomeView() {
       <LaunchPad />
 
       <LoadedShelf title="Recently Played" state={played} onRetry={() => retrySection("played")} />
+      <Shelf
+        title="Friends Are Listening To"
+        items={friendItems.map((x) => x.item)}
+        onSeeAll={() => navigate({ name: "friends" })}
+        subtitleFor={(it) => {
+          const who = friendItems.find((x) => x.item.id === it.id && x.item.type === it.type)?.friend.name;
+          return who ? `${who} is listening` : undefined;
+        }}
+      />
       <Shelf title="New Releases" items={newReleases} onSeeAll={() => navigate({ name: "new" })} />
       <Shelf
         title="From Your Listen List"

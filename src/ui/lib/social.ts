@@ -1,0 +1,118 @@
+/**
+ * Pure helpers for Apple Music's social profiles (no MusicKit access, so they
+ * can be unit-tested). Response shapes follow what music.apple.com itself
+ * requests: /v1/me/social/profile and /v1/social/{sf}/social-profiles, with
+ * relationships followers, followees, pending-followers, shared-playlists and
+ * listening-to, plus the followState attribute.
+ */
+import type { Resource } from "../musickit/types";
+
+export type FollowState = "following" | "notFollowing" | "requested" | "blocked" | "blockedBy" | "self";
+
+export type Friend = {
+  id: string;
+  name: string;
+  handle?: string;
+  /** Artwork URL template ({w}x{h}). */
+  artwork?: string;
+  isPrivate?: boolean;
+  followState?: FollowState;
+  /** Albums / playlists / stations they've been playing (newest first, as Apple returns them). */
+  listening: Resource[];
+  sharedPlaylists: Resource[];
+  followers?: number;
+  following?: number;
+};
+
+type Rel = { data?: Resource[]; meta?: { total?: number } };
+
+/** A social-profiles resource as a Friend. Missing relationships stay empty. */
+export function toFriend(r: Resource): Friend {
+  const a = (r.attributes ?? {}) as Record<string, unknown>;
+  const rel = (r.relationships ?? {}) as Record<string, Rel | undefined>;
+  const art = a.artwork as { url?: string } | undefined;
+  const list = (k: string) => (rel[k]?.data ?? []).filter((x) => x && x.id);
+  const count = (k: string) => (rel[k] ? (rel[k]!.meta?.total ?? rel[k]!.data?.length) : undefined);
+  return {
+    id: r.id,
+    name: typeof a.name === "string" && a.name ? a.name : typeof a.handle === "string" ? `@${a.handle}` : "Apple Music listener",
+    handle: typeof a.handle === "string" ? a.handle : undefined,
+    artwork: art?.url,
+    isPrivate: a.isPrivate === true,
+    followState: typeof a.followState === "string" ? (a.followState as FollowState) : undefined,
+    listening: list("listening-to"),
+    sharedPlaylists: list("shared-playlists"),
+    followers: count("followers"),
+    following: count("followees"),
+  };
+}
+
+/** Every social-profiles resource anywhere in a response (search results are grouped in ways that vary). */
+export function collectProfiles(body: unknown): Resource[] {
+  const out = new Map<string, Resource>();
+  const seen = new Set<unknown>();
+  const walk = (v: unknown, depth: number) => {
+    if (!v || typeof v !== "object" || depth > 8 || seen.has(v)) return;
+    seen.add(v);
+    if (Array.isArray(v)) return v.forEach((x) => walk(x, depth + 1));
+    const r = v as Partial<Resource>;
+    if (r.type === "social-profiles" && typeof r.id === "string" && r.attributes && !out.has(r.id)) out.set(r.id, r as Resource);
+    for (const x of Object.values(v)) walk(x, depth + 1);
+  };
+  walk(body, 0);
+  return [...out.values()];
+}
+
+/**
+ * "Friends are listening to": what the people you follow have been playing,
+ * one entry per album/playlist (the first friend who played it wins), in the
+ * order each friend's list gives, interleaved so one busy friend doesn't fill
+ * the whole row.
+ */
+export function friendsListening(friends: Friend[], max = 24): { item: Resource; friend: Friend }[] {
+  const out: { item: Resource; friend: Friend }[] = [];
+  const seen = new Set<string>();
+  const depth = Math.max(0, ...friends.map((f) => f.listening.length));
+  for (let i = 0; i < depth && out.length < max; i++) {
+    for (const f of friends) {
+      const item = f.listening[i];
+      if (!item || seen.has(`${item.type}:${item.id}`)) continue;
+      seen.add(`${item.type}:${item.id}`);
+      out.push({ item, friend: f });
+      if (out.length >= max) break;
+    }
+  }
+  return out;
+}
+
+/** Split ids into request-sized groups (Apple's web player asks for at most 100 profiles at once). */
+export function chunk<T>(items: T[], size = 100): T[][] {
+  const out: T[][] = [];
+  for (let i = 0; i < items.length; i += size) out.push(items.slice(i, i + size));
+  return out;
+}
+
+/**
+ * Responses may come as a "resources map" (data holds only {id,type} and the
+ * real objects sit in body.resources[type][id]). Resolve those references so
+ * the rest of the code always sees full resources with their relationships.
+ */
+export function normalize<T>(body: T): T {
+  const b = body as { data?: Resource[]; resources?: Record<string, Record<string, Resource>> };
+  const map = b?.resources;
+  if (!map || typeof map !== "object") return body;
+  const seen = new Map<string, Resource>();
+  const resolve = (r: Resource, depth: number): Resource => {
+    const full = map[r.type]?.[r.id];
+    if (!full || depth > 3) return r;
+    const key = `${r.type}:${r.id}`;
+    if (seen.has(key)) return seen.get(key)!;
+    const out: Resource = { ...full, relationships: undefined };
+    seen.set(key, out);
+    const rels = full.relationships ?? {};
+    out.relationships = Object.fromEntries(Object.entries(rels).map(([k, v]) => [k, v ? { ...v, data: (v.data ?? []).map((x) => resolve(x, depth + 1)) } : v]));
+    return out;
+  };
+  return { ...b, data: (b.data ?? []).map((r) => resolve(r, 0)) } as T;
+}
+

@@ -66,6 +66,28 @@ export async function cacheClear(): Promise<void> {
   }
 }
 
+/** Delete every entry whose key passes `test` (returns how many). */
+export async function cacheDeleteWhere(test: (key: string) => boolean): Promise<number> {
+  const db = await openDb();
+  return new Promise<number>((resolve, reject) => {
+    const tx = db.transaction(STORE, "readwrite");
+    const store = tx.objectStore(STORE);
+    let n = 0;
+    const req = store.openKeyCursor();
+    req.onsuccess = () => {
+      const cur = req.result;
+      if (!cur) return;
+      if (typeof cur.key === "string" && test(cur.key)) {
+        store.delete(cur.key);
+        n++;
+      }
+      cur.continue();
+    };
+    tx.oncomplete = () => resolve(n);
+    tx.onerror = () => reject(tx.error);
+  });
+}
+
 /** Keeps only what Orchard renders/plays. */
 export function slimTrack(r: Resource): Resource {
   const a = r.attributes ?? {};

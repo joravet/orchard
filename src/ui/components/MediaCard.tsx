@@ -145,9 +145,12 @@ export function Shelf({
   onSeeAll,
   action,
   children,
+  subtitleFor,
 }: {
   title: string;
   items: Resource[];
+  /** Card subtitle per item (e.g. which friend is playing it). */
+  subtitleFor?: (item: Resource) => string | undefined;
   onSeeAll?: () => void;
   /** Extra control in the heading row (e.g. "Feeling lucky"). */
   action?: ReactNode;
@@ -206,7 +209,7 @@ export function Shelf({
       {items.length > 0 && (
         <div className="shelf-row" ref={ref} onKeyDown={cardArrowKeys}>
           {items.map((it) => (
-            <MediaCard key={`${it.type}-${it.id}`} item={it} />
+            <MediaCard key={`${it.type}-${it.id}`} item={it} subtitle={subtitleFor?.(it)} />
           ))}
         </div>
       )}

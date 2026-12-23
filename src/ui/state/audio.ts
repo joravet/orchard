@@ -4,8 +4,9 @@
  * MusicKit plays through an ordinary <audio>/<video> element. We route that
  * element through the Web Audio API:
  *
- *   element ─► input ─┬─► normalize ─► fade ─► preamp ─► EQ ×10 ─► stereo width ─► limiter ─► volume ─► speakers
+ *   element ─► input ─┬─► normalize ─► fade ─┬─► correction ─► preamp ─► EQ ×10 ─► stereo width ─► crossfeed ─► limiter ─► volume ─► speakers
  *                     └─► K-weighting ─► L/R meters (loudness, for normalization)
+ *   second player ─► tail ─► tail normalize ─► tail fade ─┘   (true crossfades, state/deck.ts)
  *
  * Everything is optional and can be switched off. If Web Audio can't hear the
  * (DRM-protected) stream on this machine, the engine notices the silence,
@@ -26,6 +27,8 @@ import {
   volumeCurve,
 } from "../lib/loudness";
 import { knownMediaElements, mediaElementListeners, outputStore } from "./output";
+import { appleDeck, deckIds, fileDeck, onDeckElement, type Deck, type DeckSource } from "./deck";
+import { ALIGN_TOLERANCE, COARSE_LIMIT, MEASURE_RANGE, PREP_SECONDS, SWAP_SECONDS, canStartPrepare, measureLag, nextLead, speedCorrection, tailFadeSeconds } from "../lib/crossfade";
 import { cacheGet, cacheSet } from "../lib/cache";
 import { createStore, loadSetting, saveSetting } from "./store";
 
@@ -44,6 +47,8 @@ export type AudioSettings = {
   fadeCurve: FadeCurve;
   /** Skip the silence at the end of songs and start the next one sooner. */
   trimSilence: boolean;
+  /** Overlap the songs (a second player plays the old song's ending while the next one starts). Off = fade out, then fade in. */
+  overlap: boolean;
   /** Headphone crossfeed (0 = off, 1 = strong). */
   crossfeed: number;
   /** Headphone correction (AutoEQ parametric profile). */
@@ -70,6 +75,7 @@ const DEFAULTS: AudioSettings = {
   fadeContexts: ["album", "playlist", "library", "artist", "station", "other", "local"],
   fadeCurve: "smooth",
   trimSilence: true,
+  overlap: true,
   crossfeed: 0,
   correctionOn: false,
   correction: null,
@@ -157,6 +163,13 @@ type Graph = {
   /** Crossfeed amount for each side ([L->R, R->L]) */
   feed: GainNode[];
   meters: AnalyserNode[];
+  /** The second player (true crossfades): its own loudness gain and fade, into the shared chain. */
+  tailIn: GainNode;
+  tailNorm: GainNode;
+  tailFade: GainNode;
+  /** The raw sound of each player, to measure how far apart they are (crossfade alignment). */
+  probeMain: AnalyserNode;
+  probeTail: AnalyserNode;
 };
 
 let graph: Graph | null = null;
@@ -218,6 +231,18 @@ function build(): Graph {
     return b;
   });
   fade.connect(corrGain);
+  const tailIn = ctx.createGain();
+  const tailNorm = ctx.createGain();
+  const tailFade = ctx.createGain();
+  tailFade.gain.value = 0;
+  tailIn.connect(tailNorm);
+  tailNorm.connect(tailFade);
+  tailFade.connect(corrGain);
+  const probeMain = ctx.createAnalyser();
+  const probeTail = ctx.createAnalyser();
+  probeMain.fftSize = probeTail.fftSize = 32768; // ~0.7 s: room to compare at gaps up to MEASURE_RANGE
+  input.connect(probeMain);
+  tailIn.connect(probeTail);
   let c: AudioNode = corrGain;
   for (const b of corr) {
     c.connect(b);
@@ -274,7 +299,7 @@ function build(): Graph {
   mSplit.connect(meters[0], 0);
   mSplit.connect(meters[1], 1);
 
-  const g: Graph = { ctx, input, norm, fade, preamp, corr, corrGain, eq, mid, side, limiter, volume, meters, feed };
+  const g: Graph = { ctx, input, norm, fade, preamp, corr, corrGain, eq, mid, side, limiter, volume, meters, feed, tailIn, tailNorm, tailFade, probeMain, probeTail };
   audioStore.set({
     sampleRate: ctx.sampleRate,
     channels: ctx.destination.maxChannelCount,
@@ -301,7 +326,7 @@ function ensureGraph(): Graph | null {
 function connect(el: HTMLMediaElement): void {
   const s = audioStore.get();
   applyElementSettings(el);
-  if (!s.settings.engine || s.reason || connected.has(el) || el.dataset.orchardDirect === "1") return;
+  if (!s.settings.engine || s.reason || connected.has(el) || el.dataset.orchardDirect === "1" || el.dataset.orchardDeck === "1") return;
   const g = ensureGraph();
   if (!g) return;
   try {
@@ -531,6 +556,11 @@ function rememberLoudness(): void {
 
 /** New song: start from its remembered loudness, or the last song's gain. */
 export function onTrackChange(id: string | null): void {
+  // MusicKit can report the same song as "changed" again (metadata filling in);
+  // treating that as a new song cancelled a fade in progress. A song that
+  // restarts after fading out (repeat one) still gets its fade-in.
+  if (id && id === songId && !fadingOut) return;
+  if ((xf.phase === "preparing" || xf.phase === "ready") && xf.song !== id) abortOverlap();
   rememberLoudness();
   songId = id;
   blocks = [];
@@ -555,6 +585,7 @@ function applyNorm(tau: number): void {
 }
 
 let meterTimer: ReturnType<typeof setInterval> | undefined;
+let playingTicks = 0;
 function startMeter(): void {
   clearInterval(meterTimer);
   const buf = new Float32Array(8192);
@@ -564,7 +595,14 @@ function startMeter(): void {
     if (!g) return;
     let playing = false;
     playing = transport.isPlaying();
-    if (!playing || g.ctx.state !== "running") return;
+    if (!playing || g.ctx.state !== "running") {
+      playingTicks = 0;
+      return;
+    }
+    // Safety net: a new song's fade-in normally starts on the "playing" event
+    // (ensureAudible). If that was missed, start it once playback is steady,
+    // so a song can never stay silent.
+    if (fadeInPending && ++playingTicks >= 2) startFadeIn();
     // Nothing uses the meter (normalization, song fades, silence trimming): skip the work.
     const s = audioStore.get().settings;
     if (!s.normalize && !s.trimSilence && !fadesHere()) return;
@@ -607,20 +645,78 @@ function startMeter(): void {
 // ---------------------------------------------------------------------------
 
 let fadingOut = false;
+/** A new song is waiting (silent) for its first sound to start the fade-in. */
+let fadeInPending = false;
+/** AudioContext time the running fade-in ends (nothing may snap the level up before then). */
+let fadeInUntil = 0;
 
+/** Length of the pending fade-in, decided at the song change. */
+let pendingFadeIn = 0;
+/**
+ * The long fade-in follows a song that faded out (an automatic transition).
+ * A song you picked or skipped to starts with the short smooth-skip fade, so
+ * pressing Next never feels sluggish.
+ */
+const fadeInSeconds = (afterFadeOut: boolean) => {
+  const s = audioStore.get().settings;
+  return afterFadeOut && fadesHere() ? Math.min(3, s.fade / 2) : s.smoothSkip ? 0.25 : 0;
+};
+
+/**
+ * New song: hold it silent until it actually starts playing, then fade in.
+ * (Starting the fade-in at the song change lost it: the new song is still
+ * loading then, often for a second or more, so the fade ran in silence and
+ * the song came in at full volume.)
+ */
 function fadeIn(): void {
   if (!graph) return;
-  const s = audioStore.get().settings;
-  const dur = fadesHere() ? Math.min(3, s.fade / 2) : s.smoothSkip ? 0.25 : 0;
   const t = now();
-  graph.fade.gain.cancelScheduledValues(t);
+  const mixing = xf.phase === "mixing" && !xf.nextStarted;
+  // Only a song that comes in after the sound was faded down gets a fade-in:
+  // after a song fade-out, the quick fade of Next/Previous/pause, or a
+  // crossfade. A song that simply follows the last one keeps the level as it
+  // is: dropping it to silence here and fading back in cut into the new
+  // song's first moments (the "hiccup" between songs), because its sound is
+  // often already playing by the time the song change is reported.
+  const fadedDown = fadingOut || mixing || graph.fade.gain.value < 0.5;
+  pendingFadeIn = fadeInSeconds(fadingOut);
   fadingOut = false;
   quietMs = 0;
+  fadeInUntil = 0;
+  if (!fadedDown) {
+    fadeInPending = false;
+    return;
+  }
+  graph.fade.gain.cancelScheduledValues(t);
+  // True crossfade: the old song is still sounding on the second player; the new one comes in over the whole crossfade.
+  if (mixing) pendingFadeIn = audioStore.get().settings.fade;
+  if (!pendingFadeIn) {
+    fadeInPending = false;
+    graph.fade.gain.setValueAtTime(1, t);
+    return;
+  }
+  fadeInPending = true;
+  graph.fade.gain.setValueAtTime(0.0001, t);
+}
+
+/** The new song is playing: run its fade-in now. */
+function startFadeIn(): void {
+  if (!graph || !fadeInPending) return;
+  fadeInPending = false;
+  // The next song is playing: the old one starts fading out on the second player now.
+  if (xf.phase === "mixing" && !xf.nextStarted) {
+    xf.nextStarted = true;
+    startTailFade();
+  }
+  const dur = pendingFadeIn;
+  const t = now();
+  graph.fade.gain.cancelScheduledValues(t);
   if (!dur) {
     graph.fade.gain.setValueAtTime(1, t);
     return;
   }
-  graph.fade.gain.setValueCurveAtTime(fadeCurve(s.fadeCurve, 0.0001, 1), t, dur);
+  graph.fade.gain.setValueCurveAtTime(fadeCurve(audioStore.get().settings.fadeCurve, 0.0001, 1), t, dur);
+  fadeInUntil = t + dur;
 }
 
 /** Where "what's playing" comes from: MusicKit, or Orchard's local-file player. */
@@ -629,14 +725,21 @@ export type Transport = {
   isPlaying(): boolean;
   hasNext(): boolean;
   skip(): void;
+  /** The element playing right now (to check it goes through the engine). */
+  element?(): HTMLMediaElement | null;
+  /** What the second player should load to take over the song's ending (true crossfades). */
+  crossfadeSource?(): DeckSource | null;
 };
+
+/** The media element MusicKit is playing through (not the local player's, not the second player's). */
+const appleElement = () => knownMediaElements().find((e) => !e.paused && !localElements.has(e) && e.dataset.orchardDeck !== "1") ?? null;
 
 const appleTransport: Transport = {
   time() {
     try {
       const m = mk();
       const duration = m.currentPlaybackDuration;
-      const el = knownMediaElements().find((e) => !e.paused && !localElements.has(e));
+      const el = appleElement();
       const t = el && Math.abs(el.currentTime - m.currentPlaybackTime) < 2 ? el.currentTime : m.currentPlaybackTime;
       return duration ? { time: t, duration } : null;
     } catch {
@@ -664,12 +767,25 @@ const appleTransport: Transport = {
       .skipToNextItem()
       .catch(() => {});
   },
+  element: appleElement,
+  crossfadeSource() {
+    try {
+      const ids = deckIds(mk().nowPlayingItem);
+      return ids.length ? { kind: "apple", id: ids[0], ids } : null;
+    } catch {
+      return null;
+    }
+  },
 };
 let transport: Transport = appleTransport;
 /** Apple playback position, precise when the media element can be read (MusicKit reports whole seconds). */
 export const applePlaybackTime = () => appleTransport.time();
 /** The player hooks in here so early advances (crossfade, trimmed silence) keep the play button steady. */
-export const transitionHooks = { beforeSkip: () => {} };
+export const transitionHooks = {
+  beforeSkip: () => {},
+  /** Why the songs can't overlap right now (repeat one, sleep timer...), or null. */
+  overlapBlocked: (): string | null => null,
+};
 /** Elements owned by the local-file player (their volume is ours to set). */
 const localElements = new Set<HTMLMediaElement>();
 export function setTransport(t: Transport | null, el?: HTMLMediaElement): void {
@@ -680,8 +796,20 @@ export function setTransport(t: Transport | null, el?: HTMLMediaElement): void {
 
 // What's playing: an album, a playlist... (set by the player), for "fade only on albums".
 let playContext = "other";
+/** What's playing and the last song fade, for the live readout in Settings. */
+export const fadeStatusStore = createStore({
+  context: "other",
+  lastFadeAt: 0,
+  lastFadeSeconds: 0,
+  lastNoFade: "",
+  /** How the last song change was mixed: overlapping (true crossfade) or fade out, then in. */
+  lastMode: "" as "" | "overlap" | "fade",
+  /** Why the last song couldn't overlap (it faded out, then in, instead). */
+  overlapIssue: "",
+});
 export function setPlayContext(kind: string): void {
   playContext = kind;
+  fadeStatusStore.set({ context: kind });
 }
 /** Are song-to-song fades on for what's playing now? */
 function fadesHere(): boolean {
@@ -689,11 +817,18 @@ function fadesHere(): boolean {
   return s.fade > 0 && s.fadeContexts.includes(playContext);
 }
 
-/** Kept for the MusicKit time event; the real work happens in transitionTick (10×/s). */
-export function onTime(_time: number, _duration: number): void {}
+/**
+ * MusicKit's time updates. Song fades are also checked here, not only in the
+ * meter loop, so they can't be missed if that loop isn't running.
+ */
+export function onTime(_time: number, _duration: number): void {
+  if (graph && transport === appleTransport) transitionTick();
+}
 
 let advancedFor: string | null = null;
 let quietMs = 0;
+/** Song we already explained "no fade" for (once per song, in the console). */
+let explainedFor: string | null = null;
 
 const preciseTime = () => transport.time();
 const hasNext = () => transport.hasNext();
@@ -706,8 +841,8 @@ function advance(reason: string): void {
   transport.skip();
 }
 
-/** End-of-song handling: fade out (only where enabled) and skip trailing silence. */
-function transitionTick(level: number): void {
+/** End-of-song handling: fade out (only where enabled) and skip trailing silence (meter loop only: `level`). */
+function transitionTick(level?: number): void {
   const g = graph;
   const pt = preciseTime();
   if (!g || !pt) return;
@@ -716,8 +851,24 @@ function transitionTick(level: number): void {
   const fading = fadesHere() && pt.duration >= s.fade * 3;
   const t = now();
 
-  if (fading && left <= s.fade && left > 0.15 && !fadingOut) {
+  // True crossfade: line up the second player in time (it then does the switch itself).
+  if (fading && xf.phase === "idle" && songId && xf.noOverlapFor !== songId && canStartPrepare(left, s.fade) && transport.isPlaying() && Date.now() > xf.holdUntil) {
+    const why = overlapBlocked();
+    if (!why) void prepareOverlap(songId);
+    else {
+      xf.noOverlapFor = songId;
+      console.info(`[orchard] crossfade: songs won't overlap this time: ${why}`);
+      fadeStatusStore.set({ overlapIssue: why });
+    }
+  }
+  const overlapping = xf.phase !== "idle" && xf.song === songId;
+
+  if (fading && left <= s.fade && left > 0.15 && !fadingOut && !overlapping) {
     fadingOut = true;
+    fadeInPending = false;
+    fadeInUntil = 0;
+    console.info(`[orchard] transition: fading out the last ${left.toFixed(1)}s (${playContext}, ${s.fadeCurve})`);
+    fadeStatusStore.set({ lastFadeAt: Date.now(), lastFadeSeconds: Math.round(left * 10) / 10, lastNoFade: "", lastMode: "fade" });
     const from = Math.max(0.0001, g.fade.gain.value || 1);
     g.fade.gain.cancelScheduledValues(t);
     g.fade.gain.setValueCurveAtTime(fadeCurve(s.fadeCurve, from, 0.0001), t, Math.max(0.05, left - 0.1));
@@ -730,6 +881,17 @@ function transitionTick(level: number): void {
   // A faded-out song can hand over a moment early, so the next one starts without a gap.
   if (fadingOut && left <= 0.3) advance("fade finished");
 
+  // Fades are set but this song won't fade: say why, once (console + Settings readout).
+  if (s.fade > 0 && !fading && !fadingOut && left <= s.fade + 1 && left > 0 && songId && explainedFor !== songId) {
+    explainedFor = songId;
+    const why = !s.fadeContexts.includes(playContext)
+      ? `fades are off for "${playContext}" (on for: ${s.fadeContexts.join(", ") || "nothing"})`
+      : `the song is shorter than ${s.fade * 3}s`;
+    console.info(`[orchard] transition: no fade for this song: ${why}`);
+    fadeStatusStore.set({ lastNoFade: why });
+  }
+  if (level === undefined) return;
+
   // Trailing silence: near the end, ~1.5 s below -55 LUFS -> move on.
   if (s.trimSilence && left < 25 && left > 1.5 && pt.time > 30) {
     quietMs = level < -55 ? quietMs + 100 : 0;
@@ -737,25 +899,330 @@ function transitionTick(level: number): void {
   } else quietMs = 0;
 }
 
+// ---------------------------------------------------------------------------
+// True crossfades: a second player takes over the old song's ending
+// ---------------------------------------------------------------------------
+//
+// MusicKit plays one song at a time. So PREP_SECONDS before the crossfade, a
+// second player (state/deck.ts) loads the song that's playing and lines up
+// with it to within a few milliseconds, silently. At the crossfade point the
+// sound switches over to it (same song, same spot), the main player moves on
+// to the next song and fades it in, and the second player fades the old
+// song's ending out. Both go through this engine (EQ, normalization...).
+// If anything doesn't line up in time, the song fades out, then in, as before.
+
+const xf = {
+  phase: "idle" as "idle" | "preparing" | "ready" | "mixing",
+  /** The song handed to (or being lined up on) the second player. */
+  song: null as string | null,
+  deck: null as Deck | null,
+  /** Bumped to cancel a running line-up. */
+  run: 0,
+  triesFor: null as string | null,
+  tries: 0,
+  /** Song that fades out, then in (overlap didn't work or isn't allowed). */
+  noOverlapFor: null as string | null,
+  nextStarted: false,
+  tailFading: false,
+  timer: undefined as ReturnType<typeof setTimeout> | undefined,
+  lastOffset: null as number | null,
+  /** No new line-up before this (Date.now): right after a pause or skip. */
+  holdUntil: 0,
+};
+
+const deckConnected = new WeakSet<HTMLMediaElement>();
+/** Each element the second player plays through goes into the tail of the engine. */
+function connectDeck(el: HTMLMediaElement): void {
+  const g = ensureGraph();
+  if (!g || deckConnected.has(el)) return;
+  try {
+    g.ctx.createMediaElementSource(el).connect(g.tailIn);
+    deckConnected.add(el);
+    el.volume = 1;
+  } catch (err) {
+    console.warn("[orchard] crossfade: couldn't route the second player through the engine", err);
+  }
+}
+
+function overlapBlocked(): string | null {
+  const s = audioStore.get().settings;
+  if (!s.overlap) return "“Overlap songs” is off";
+  if (s.speedControl && s.speed !== 1) return "playback speed isn't 1×";
+  if (!transport.crossfadeSource) return "this player can't overlap songs";
+  const el = transport.element?.();
+  if (!el || !connected.has(el)) return "this song doesn't play through Orchard Audio";
+  if (!hasNext()) return "it's the last song in the queue";
+  return transitionHooks.overlapBlocked();
+}
+
+function silenceTail(): void {
+  if (!graph) return;
+  const t = now();
+  graph.tailFade.gain.cancelScheduledValues(t);
+  graph.tailFade.gain.setValueAtTime(0, t);
+}
+
+const pause = (ms: number) => new Promise((r) => setTimeout(r, ms));
+
+/** Second player's position minus the main player's (seconds), read together. Rough: element positions jitter by tens of ms. */
+function offsetNow(deck: Deck): number | null {
+  const d = deck.time();
+  const m = preciseTime();
+  if (d === null || !m) return null;
+  return d - m.time;
+}
+
+/** The rough offset averaged over ~0.2 s (smooths out the jitter). */
+async function roughOffset(deck: Deck, stale: () => boolean): Promise<number | null> {
+  let sum = 0;
+  let n = 0;
+  for (let i = 0; i < 5; i++) {
+    const off = offsetNow(deck);
+    if (off !== null) {
+      sum += off;
+      n++;
+    }
+    await pause(40);
+    if (stale()) return null;
+  }
+  return n >= 3 ? sum / n : null;
+}
+
+/**
+ * The exact offset, from the sound of both players (see measureLag). A few
+ * readings, as one can straddle an audio block; the middle one counts.
+ * Null when the sound can't tell (silence, or no clear match).
+ */
+async function exactOffset(around: number, stale: () => boolean): Promise<number | null> {
+  const g = graph;
+  if (!g) return null;
+  const a = new Float32Array(g.probeMain.fftSize);
+  const b = new Float32Array(g.probeTail.fftSize);
+  const got: number[] = [];
+  for (let i = 0; i < 5; i++) {
+    g.probeMain.getFloatTimeDomainData(a);
+    g.probeTail.getFloatTimeDomainData(b);
+    const r = measureLag(a, b, g.ctx.sampleRate, MEASURE_RANGE, around);
+    if (r) got.push(r.lag);
+    await pause(45);
+    if (stale()) return null;
+  }
+  if (got.length < 3) return null;
+  got.sort((x, y) => x - y);
+  return got[got.length >> 1];
+}
+
+/** Stop lining up (song changed, paused, seeked). `giveUp`: this song fades out, then in, instead. */
+function abortOverlap(giveUp = false): void {
+  xf.run++;
+  clearTimeout(xf.timer);
+  if (giveUp) xf.noOverlapFor = xf.song;
+  xf.phase = "idle";
+  xf.song = null;
+  silenceTail();
+  xf.deck?.stop();
+}
+
+async function prepareOverlap(id: string): Promise<void> {
+  const run = ++xf.run;
+  if (xf.triesFor !== id) {
+    xf.triesFor = id;
+    xf.tries = 0;
+  }
+  xf.tries++;
+  xf.phase = "preparing";
+  xf.song = id;
+  xf.nextStarted = false;
+  xf.tailFading = false;
+  xf.lastOffset = null;
+  const stale = () => run !== xf.run;
+  const fail = (why: string) => {
+    if (stale()) return;
+    console.info(`[orchard] crossfade: couldn't overlap this song (${why}); it will fade out, then in`);
+    fadeStatusStore.set({ overlapIssue: why });
+    abortOverlap(true);
+  };
+  try {
+    const src = transport.crossfadeSource?.();
+    if (!src) return fail("no way to load this song on the second player");
+    const deck = src.kind === "apple" ? await appleDeck() : fileDeck();
+    if (stale()) return;
+    xf.deck = deck;
+    silenceTail();
+    const base = transport.element?.()?.playbackRate || 1;
+    let lead = deck.kind === "apple" ? 0.4 : 0.05;
+    const start = preciseTime();
+    if (!start) return fail("the song's position isn't known");
+    await deck.start(src, start.time + lead);
+    // Coarse: seek until it lands close (seeking takes a moment, so aim ahead).
+    for (let i = 0; ; i++) {
+      await pause(150);
+      if (stale()) return;
+      if (!transport.isPlaying()) return abortOverlap();
+      const off = await roughOffset(deck, stale);
+      if (stale()) return;
+      if (off === null) return fail("the second player stopped");
+      if (Math.abs(off) <= COARSE_LIMIT) break;
+      if (i >= 3) return fail(`it stayed ${Math.round(off * 1000)} ms off`);
+      lead = nextLead(lead, off);
+      const at = preciseTime();
+      if (!at) return fail("the song's position isn't known");
+      await deck.seek(at.time + lead);
+    }
+    // Fine: measure the gap from the sound itself, close it with a short change
+    // of speed, measure again. Once in step, re-check now and then until the switch.
+    let inStep = false;
+    let checkedAt = 0;
+    for (;;) {
+      if (stale()) return;
+      if (!transport.isPlaying()) {
+        // Paused while lining up: try again when playing resumes (if there's still time).
+        if (xf.tries >= 3) return fail("paused or interrupted too often");
+        return abortOverlap();
+      }
+      const pt = preciseTime();
+      const rough = offsetNow(deck);
+      if (!pt || rough === null) return fail("the second player stopped");
+      if (Math.abs(rough) > 1) {
+        // You seeked: start over (if there's still time).
+        if (xf.tries >= 3) return fail("the song jumped too often");
+        return abortOverlap();
+      }
+      const fade = audioStore.get().settings.fade;
+      if (pt.duration - pt.time <= fade) {
+        if (inStep) return swapToDeck(deck, base);
+        return fail(xf.lastOffset === null ? "couldn't measure the gap in time (quiet ending?)" : `not lined up in time (${Math.round(xf.lastOffset * 1000)} ms off)`);
+      }
+      if (inStep && Date.now() - checkedAt < 2000) {
+        await pause(80);
+        continue;
+      }
+      const exact = await exactOffset(xf.lastOffset ?? rough, stale);
+      if (stale()) return;
+      checkedAt = Date.now();
+      if (exact === null) {
+        // Quiet passage (or no clear match yet): try again shortly.
+        await pause(150);
+        continue;
+      }
+      xf.lastOffset = exact;
+      inStep = Math.abs(exact) <= ALIGN_TOLERANCE;
+      xf.phase = inStep ? "ready" : "preparing";
+      if (inStep) continue;
+      const fix = speedCorrection(exact, base);
+      deck.setRate(fix.rate);
+      await pause(fix.seconds * 1000);
+      deck.setRate(base);
+      await pause(250); // let the new speed settle before measuring again
+    }
+  } catch (err) {
+    fail(err instanceof Error ? err.message : String(err));
+  }
+}
+
+/** The switch: the old song's sound moves to the second player, and the main player moves on. */
+function swapToDeck(deck: Deck, base: number): void {
+  const g = graph;
+  if (!g) return;
+  const s = audioStore.get().settings;
+  const t = now();
+  xf.phase = "mixing";
+  xf.nextStarted = false;
+  xf.tailFading = false;
+  deck.setRate(base);
+  // Same loudness gain as the main player had for this song.
+  g.tailNorm.gain.cancelScheduledValues(t);
+  g.tailNorm.gain.setValueAtTime(g.norm.gain.value, t);
+  const level = Math.max(0.0001, g.fade.gain.value);
+  g.fade.gain.cancelScheduledValues(t);
+  g.fade.gain.setValueAtTime(level, t);
+  g.fade.gain.linearRampToValueAtTime(0.0001, t + SWAP_SECONDS);
+  g.tailFade.gain.cancelScheduledValues(t);
+  g.tailFade.gain.setValueAtTime(0, t);
+  g.tailFade.gain.linearRampToValueAtTime(level, t + SWAP_SECONDS);
+  const ms = Math.round((xf.lastOffset ?? 0) * 10000) / 10;
+  console.info(`[orchard] crossfade: overlapping the next song (${s.fade}s, ${playContext}, second player ${ms} ms off)`);
+  fadeStatusStore.set({ lastFadeAt: Date.now(), lastFadeSeconds: s.fade, lastNoFade: "", lastMode: "overlap", overlapIssue: "" });
+  setTimeout(() => advance("crossfade"), SWAP_SECONDS * 1000 + 10);
+  // The old song fades out once the next one is actually playing (or after 2.5 s at the latest).
+  clearTimeout(xf.timer);
+  xf.timer = setTimeout(startTailFade, 2500);
+}
+
+function startTailFade(): void {
+  clearTimeout(xf.timer);
+  const g = graph;
+  const deck = xf.deck;
+  if (!g || !deck || xf.phase !== "mixing" || xf.tailFading) return;
+  xf.tailFading = true;
+  const s = audioStore.get().settings;
+  const at = deck.time();
+  const dur = tailFadeSeconds(s.fade, at === null ? 0 : deck.duration() - at);
+  const t = now();
+  const from = Math.max(0.0001, g.tailFade.gain.value);
+  g.tailFade.gain.cancelScheduledValues(t);
+  g.tailFade.gain.setValueCurveAtTime(fadeCurve(s.fadeCurve, from, 0.0001), t, dur);
+  xf.timer = setTimeout(() => endOverlap(), dur * 1000 + 150);
+}
+
+/** The old song is done (or you paused/skipped): stop the second player. */
+function endOverlap(ms = 0): void {
+  clearTimeout(xf.timer);
+  xf.run++;
+  const g = graph;
+  const deck = xf.deck;
+  xf.phase = "idle";
+  xf.song = null;
+  xf.tailFading = false;
+  if (g && ms > 0) {
+    const t = now();
+    g.tailFade.gain.cancelScheduledValues(t);
+    g.tailFade.gain.setValueAtTime(Math.max(0.0001, g.tailFade.gain.value), t);
+    g.tailFade.gain.exponentialRampToValueAtTime(0.0001, t + ms / 1000);
+  }
+  setTimeout(() => {
+    // Unless a new line-up started meanwhile (it owns the second player now).
+    if (xf.phase !== "idle") return;
+    silenceTail();
+    deck?.stop();
+  }, ms);
+}
+
+void PREP_SECONDS; // (documented in lib/crossfade.ts; canStartPrepare uses it)
+
 /** Fade out quickly (for pause/skip); resolves when silent. */
 export function fadeOutQuick(ms = 180): Promise<void> {
+  // You paused or skipped: the second player stops too (and doesn't start again while the pause fade runs).
+  xf.holdUntil = Date.now() + ms + 800;
+  if (xf.phase === "mixing") endOverlap(ms);
+  else if (xf.phase !== "idle") abortOverlap();
   if (!engineActive() || !graph || !audioStore.get().settings.smoothSkip) return Promise.resolve();
   const t = now();
+  fadeInUntil = 0;
   graph.fade.gain.cancelScheduledValues(t);
   graph.fade.gain.setValueAtTime(Math.max(0.0001, graph.fade.gain.value), t);
   graph.fade.gain.exponentialRampToValueAtTime(0.0001, t + ms / 1000);
   return new Promise((r) => setTimeout(r, ms));
 }
 
-/** Playback (re)started by anything: make sure we're not still faded out from a pause. */
+/**
+ * Playback (re)started by anything. A new song starts its fade-in here; a
+ * running fade-in is left alone (this used to snap it to full volume); and
+ * anything still faded out from a pause comes back.
+ */
 export function ensureAudible(): void {
   if (!graph || fadingOut) return;
+  if (fadeInPending) return startFadeIn();
+  if (now() < fadeInUntil) return;
   if (graph.fade.gain.value < 0.5) fadeBack();
 }
 
 /** Bring the sound back after a quick fade (resume). */
 export function fadeBack(ms = 220): void {
-  if (!graph || graph.fade.gain.value >= 0.5) return;
+  if (!graph) return;
+  // Resumed while a new song was still waiting for its fade-in: fade it in now.
+  if (fadeInPending) return startFadeIn();
+  if (graph.fade.gain.value >= 0.5) return;
   const t = now();
   graph.fade.gain.cancelScheduledValues(t);
   graph.fade.gain.setValueAtTime(0.0001, t);
@@ -829,6 +1296,22 @@ export function initAudio(): void {
   (globalThis as unknown as { __orchardAudio?: unknown }).__orchardAudio = audioStore;
   // Handy in DevTools: __orchardPeak() -> loudest sample the engine hears right now (0 = silence)
   (globalThis as unknown as { __orchardPeak?: () => number }).__orchardPeak = enginePeak;
+  // Handy in DevTools: __orchardFade() -> the song-fade gain right now (1 = full, ~0 = faded out), and whether fades apply here.
+  (globalThis as unknown as { __orchardFade?: () => unknown }).__orchardFade = () => ({
+    gain: graph?.fade.gain.value ?? null,
+    fadesHere: fadesHere(),
+    context: playContext,
+    fadingOut,
+    fadeInPending,
+    overlap: {
+      phase: xf.phase,
+      song: xf.song,
+      deck: xf.deck?.kind ?? null,
+      tail: graph?.tailFade.gain.value ?? null,
+      noOverlapFor: xf.noOverlapFor,
+      offsetMs: xf.lastOffset === null ? null : Math.round(xf.lastOffset * 10000) / 10,
+    },
+  });
   watchStreamFormat();
   loadLoudness();
   // Last measurements before closing (the 15 s save may not have run yet).
@@ -839,6 +1322,7 @@ export function initAudio(): void {
   const s = audioStore.get();
   if (!s.settings.engine || s.reason) audioStore.set({ status: s.reason ? "unavailable" : "off" });
   mediaElementListeners.add(connect);
+  onDeckElement(connectDeck);
   knownMediaElements().forEach(connect);
   outputStore.subscribe(() => void routeOutput());
   applyQuality();

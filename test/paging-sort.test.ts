@@ -133,3 +133,49 @@ test("moves in a reversed (recently added first) view map to the right playlist 
   const m2 = displayMoveToUnderlying(5, [0, 2], 4, true);
   assert.deepEqual(moveIndices(playlist, m2.from, m2.to).reverse(), want2);
 });
+
+// --- Lists must match Apple's own total --------------------------------------------------
+
+/** Apple's real answers for his Liked: every page says total 11,527 (recorded 2026-12-08). */
+function brokenApi(items: Resource[], broken: (offset: number) => ApiPage | "404" | null) {
+  const base = fakeApi(items, { withTotal: true });
+  const fetchPage: FetchPage = async (path, params) => {
+    const b = broken(Number(params.offset ?? 0));
+    if (b === "404") throw Object.assign(new Error("Apple Music 404 Resource Not Found"), { status: 404 });
+    return b ?? base.fetchPage(path, params);
+  };
+  return fetchPage;
+}
+
+test("fetchAllFast: a list cut short by a bad page is an error, not a short list", async () => {
+  const { IncompleteError } = await import("../src/ui/lib/paging.ts");
+  const items = make(11_527);
+  const cases: [string, (o: number) => ApiPage | "404" | null][] = [
+    ["404 page", (o) => (o === 400 ? "404" : null)],
+    ["empty page", (o) => (o === 1100 ? { data: [], meta: { total: 11_527 } } : null)],
+    ["page without next", (o) => (o === 400 ? { data: items.slice(400, 500), meta: { total: 11_527 } } : null)],
+    ["first page without next", (o) => (o === 0 ? { data: items.slice(0, 100), meta: { total: 11_527 } } : null)],
+  ];
+  for (const [name, broken] of cases) {
+    await assert.rejects(fetchAllFast(brokenApi(items, broken), "/v1/me/library/playlists/p.x/tracks"), (e: unknown) => {
+      assert.ok(e instanceof IncompleteError, name);
+      assert.equal((e as InstanceType<typeof IncompleteError>).total, 11_527);
+      return true;
+    });
+  }
+});
+
+test("fetchAllFast: lists that match the total (or nearly) load as before", async () => {
+  const items = make(11_527);
+  assert.equal((await fetchAllFast(brokenApi(items, () => null), "/x")).length, 11_527);
+  // Apple's count can be off by a song or two (e.g. one it can't return): still a whole list.
+  const have = items.slice(0, 11_525);
+  const nearly: FetchPage = async (path, params) => {
+    const offset = Number(params.offset ?? 0);
+    const limit = Number(params.limit ?? 100);
+    const page: ApiPage = { data: have.slice(offset, offset + limit), meta: { total: 11_527 } };
+    if (offset + limit < have.length) page.next = `${path}?offset=${offset + limit}`;
+    return page;
+  };
+  assert.equal((await fetchAllFast(nearly, "/x")).length, 11_525);
+});

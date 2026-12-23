@@ -99,6 +99,14 @@ function touch(pid: string) {
 function page(items: Resource[], path: string, params: Record<string, unknown>, withTotal = true): ApiPage {
   const limit = Number(params.limit ?? 25);
   const offset = Number(params.offset ?? 0);
+  // window.__mockGlitchOffset = 1100: the next request at that offset gets an
+  // empty page once (like Apple answering one page of a fast load wrongly).
+  // (window.__mockGlitchSticky = true keeps it failing every time.)
+  const w = window as unknown as { __mockGlitchOffset?: number; __mockGlitchSticky?: boolean };
+  if (w.__mockGlitchOffset === offset && offset > 0) {
+    if (!w.__mockGlitchSticky) w.__mockGlitchOffset = undefined;
+    return { data: [], meta: withTotal ? { total: items.length } : undefined };
+  }
   const slice = items.slice(offset, offset + limit);
   const more = offset + limit < items.length;
   return {
@@ -409,8 +417,102 @@ function write(method: string, path: string, params: Record<string, unknown>, bo
   throw new Error(`[mock] unhandled ${method} ${path}`);
 }
 
+// --- Social profiles (Friends). window.__mockNoSocial = true: an account with no profile. ---
+type MockProfile = { id: string; name: string; handle: string; isPrivate?: boolean; listening: Resource[]; shared: Resource[] };
+const socialPeople: MockProfile[] = [
+  { id: "sp.mia", name: "Mia Torres", handle: "miat", listening: [albums[3], albums[8], playlists[1]], shared: [catPlaylists[0]] },
+  { id: "sp.dev", name: "Dev Patel", handle: "devp", listening: [albums[12], albums[3], albums[20]], shared: [] },
+  { id: "sp.sam", name: "Sam Okafor", handle: "samo", listening: [albums[5]], shared: [catPlaylists[1], catPlaylists[2]] },
+  { id: "sp.lee", name: "Lee Park", handle: "leepark", isPrivate: true, listening: [albums[9]], shared: [] },
+  { id: "sp.ana", name: "Ana Lima", handle: "analima", listening: [albums[2]], shared: [] },
+];
+const socialMe = { id: "sp.me", name: "Jackson", handle: "jackson" };
+const socialFollowing = new Set(["sp.mia", "sp.dev", "sp.sam"]);
+const socialPending = new Set(["sp.ana"]);
+const socialFollowers = new Set(["sp.mia", "sp.sam"]);
+/** Private profiles you asked to follow (Apple keeps these pending until they accept). */
+const socialRequested = new Set<string>();
+const personRes = (p: MockProfile, full: boolean, state: string): Resource => ({
+  id: p.id,
+  type: "social-profiles",
+  attributes: { name: p.name, handle: p.handle, isPrivate: !!p.isPrivate, followState: state } as never,
+  relationships: full
+    ? {
+        "listening-to": { data: p.isPrivate && state !== "following" ? [] : p.listening },
+        "shared-playlists": { data: p.isPrivate && state !== "following" ? [] : p.shared },
+        followers: { data: [], meta: { total: 12 } } as never,
+        followees: { data: [], meta: { total: 7 } } as never,
+      }
+    : undefined,
+});
+const stateOf = (id: string) => (id === socialMe.id ? "self" : socialFollowing.has(id) ? "following" : socialRequested.has(id) ? "requested" : "notFollowing");
+function socialMock(method: string, path: string, params: Record<string, unknown>, body: { data?: { id: string }[] } | undefined): ApiPage | undefined {
+  if (!path.startsWith("/v1/me/social") && !path.startsWith("/v1/social/")) return undefined;
+  if ((window as unknown as { __mockNoSocial?: boolean }).__mockNoSocial) throw Object.assign(new Error("404"), { status: 404 });
+  const ids = (body?.data ?? []).map((x) => x.id);
+  if (method !== "GET") {
+    if (path === "/v1/me/social/profile/followees")
+      ids.forEach((id) => {
+        if (method === "POST") (socialPeople.find((p) => p.id === id)?.isPrivate ? socialRequested : socialFollowing).add(id);
+        else (socialFollowing.delete(id), socialRequested.delete(id));
+      });
+    else if (path === "/v1/me/social/profile/followers" && method === "POST") ids.forEach((id) => (socialPending.delete(id), socialFollowers.add(id)));
+    else if (path === "/v1/me/social/profile/pending-followers" && method === "DELETE") ids.forEach((id) => socialPending.delete(id));
+    return {};
+  }
+  const byId = (id: string) => socialPeople.find((p) => p.id === id);
+  // window.__mockSocialNoInclude = true: refuse the combined request (tests the piece-by-piece fallback).
+  if (path === "/v1/me/social/profile" && params.include && (window as unknown as { __mockSocialNoInclude?: boolean }).__mockSocialNoInclude) {
+    throw Object.assign(new Error("400"), { status: 400 });
+  }
+  const lists: Record<string, Set<string>> = { "/v1/me/social/profile/followees": socialFollowing, "/v1/me/social/profile/followers": socialFollowers, "/v1/me/social/profile/pending-followers": socialPending };
+  if (lists[path]) return { data: [...lists[path]].map((id) => personRes(byId(id)!, false, stateOf(id))) };
+  if (path === "/v1/me/social/profile") {
+    return {
+      data: [
+        {
+          id: socialMe.id,
+          type: "social-profiles",
+          attributes: { name: socialMe.name, handle: socialMe.handle, followState: "self" } as never,
+          relationships: {
+            followees: { data: [...socialFollowing].map((id) => personRes(byId(id)!, false, "following")) },
+            followers: { data: [...socialFollowers].map((id) => personRes(byId(id)!, false, stateOf(id))) },
+            "pending-followers": { data: [...socialPending].map((id) => personRes(byId(id)!, false, stateOf(id))) },
+            "listening-to": { data: [albums[1]] },
+            "shared-playlists": { data: [] },
+          },
+        },
+      ],
+    };
+  }
+  if (/^\/v1\/social\/\w+\/social-profiles$/.test(path)) {
+    const wanted = String(params.ids ?? "").split(",").filter(Boolean);
+    const out = wanted.map((id) => (id === socialMe.id ? { ...personRes({ ...socialMe, listening: [albums[1]], shared: [] }, true, "self") } : byId(id) ? personRes(byId(id)!, true, stateOf(id)) : null));
+    return { data: out.filter((x): x is Resource => !!x) };
+  }
+  if (/^\/v1\/social\/\w+\/search$/.test(path)) {
+    const q = String(params.term ?? "").toLowerCase().replace(/^@/, "");
+    const hits = socialPeople.filter((p) => p.name.toLowerCase().includes(q) || p.handle.includes(q)).map((p) => personRes(p, false, stateOf(p.id)));
+    // Grouped like the real search ("serverBubbles"), so the app has to dig the profiles out.
+    return { results: { top: { data: hits.slice(0, 2) }, "social-profiles": { data: hits } } as never };
+  }
+  throw Object.assign(new Error("404"), { status: 404 });
+}
+
 async function music(path: string, params: Record<string, unknown> = {}, options?: { fetchOptions?: { method?: string; body?: string } }): Promise<{ data: ApiPage }> {
   const method = options?.fetchOptions?.method ?? "GET";
+  // window.__mockApiFail = { "/v1/me/library": 403 }: paths starting with a key
+  // fail the way MusicKit 2646.9.0 does it: resolved (not thrown), with status + errors.
+  // (Or localStorage "mock.apiFail" with the same JSON, to fail from startup.)
+  const fails = (window as unknown as { __mockApiFail?: Record<string, number> }).__mockApiFail ?? JSON.parse(localStorage.getItem("mock.apiFail") || "{}");
+  const failing = Object.entries(fails).find(([prefix]) => path.startsWith(prefix));
+  if (failing) {
+    const status = failing[1];
+    const errors = [{ status: String(status), code: `${status}00`, title: status === 403 ? "Forbidden" : status === 404 ? "Resource Not Found" : "Error" }];
+    return delay({ url: `https://amp-api.music.apple.com${path}`, status, statusText: "", errors, data: { errors } } as unknown as { data: ApiPage });
+  }
+  const social = socialMock(method, path, params, options?.fetchOptions?.body ? JSON.parse(options.fetchOptions.body) : undefined);
+  if (social) return delay({ data: social });
   if (method !== "GET") {
     const body = options?.fetchOptions?.body ? JSON.parse(options.fetchOptions.body) : undefined;
     return delay({ data: write(method, path, params, body) });
@@ -426,8 +528,8 @@ async function music(path: string, params: Record<string, unknown> = {}, options
   else if ((m = path.match(/^\/v1\/me\/library\/playlists\/([^/]+)\/tracks$/))) {
     const tracks = playlistTracks.get(m[1]) ?? [];
     if (!tracks.length) throw new Error("404 Not Found");
-    // Like Apple's library endpoints, don't report a total.
-    result = page(tracks, path, params, false);
+    // Like Apple (recorded on his Liked, Dec 2026): every page states the total.
+    result = page(tracks, path, params);
   } else if ((m = path.match(/^\/v1\/me\/library\/albums\/([^/]+)$/))) result = { data: albums.filter((a) => a.id === m![1]) };
   else if ((m = path.match(/^\/v1\/me\/library\/albums\/([^/]+)\/tracks$/))) result = page(albumTracks.get(m[1]) ?? [], path, params);
   else if ((m = path.match(/^\/v1\/me\/library\/songs\/([^/]+)\/(albums|artists)$/))) {

@@ -22,6 +22,7 @@ type NativeBridge = {
   onCommand?(cb: (cmd: string) => void): () => void;
   lastfm?: LastfmBridge;
   fetchText?(url: string): Promise<string>;
+  resetSession?(): Promise<boolean>;
 };
 
 export type LastfmStatus = { configured: boolean; connected: boolean; user: string | null; apiKey: string };

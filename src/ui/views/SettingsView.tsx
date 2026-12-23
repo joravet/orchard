@@ -7,7 +7,7 @@ import { loadSetting, saveSetting, useStore, useStoreSelector } from "../state/s
 import { playerStore, signOut } from "../state/player";
 import { setAppleUiVisible, isAppleUiVisible, applyAccent, ACCENTS } from "../shell";
 import { native } from "../native";
-import { audioStore, retryEngine, setAudio, streamName, type AudioSettings } from "../state/audio";
+import { audioStore, fadeStatusStore, retryEngine, setAudio, streamName, type AudioSettings } from "../state/audio";
 import { appearanceStore, setAppearance } from "../state/ambient";
 import { outputStore, refreshDevices, setOutputDevice } from "../state/output";
 import { EQ_BANDS, EQ_PRESETS, FADE_CONTEXTS, LOUDNESS_TARGETS, autoEqProfileUrl, parseAutoEqIndex, parseParametricEq, AUTOEQ_RAW, ESTIMATED_PROFILES, type AutoEqEntry } from "../lib/loudness";
@@ -18,6 +18,9 @@ import { discordStore, setDiscord } from "../state/desktop";
 import { lastfmStore, refreshLastfm, setLastfmSettings } from "../state/lastfm";
 import { addFolder, ensureImportFolder, loadLocal, localStore, removeFolder, rescan, setImportFolder } from "../state/local";
 import type { DesktopPrefs } from "../native";
+import { confirmDialog } from "../components/Modal";
+import { libraryStore, loadPlaylists } from "../state/membership";
+import { reloadLibraryData, resetEverything } from "../state/reset";
 
 type Category = "audio" | "eq" | "appearance" | "general" | "local" | "lastfm" | "discord" | "about";
 
@@ -246,9 +249,13 @@ function AudioSection() {
 
       <Group
         title="Mixing"
-        note="MusicKit (Apple's web player, which Orchard plays through) can only play one song at a time, so a true overlapping crossfade isn't possible. Instead the song fades out on a smooth curve, the next one starts the instant it ends (no gap, and silent endings are skipped), and fades in."
+        note={
+          s.overlap
+            ? "Apple's web player plays one song at a time, so for each crossfade Orchard starts a second, hidden player a few seconds early. It lines up with your song, takes over its ending and fades it out while the next song fades in. Both go through Orchard Audio (EQ, normalization, output device). If it can't line up in time, the song fades out, then the next fades in."
+            : "The song fades out, the next one starts the instant it ends (no gap, and silent endings are skipped), and fades in."
+        }
       >
-        <Row title="Fade between songs" desc={s.fade ? `Fade out the last ${s.fade}s of each song, and ease into the next.` : "Off"} disabled={needsEngine}>
+        <Row title="Crossfade" desc={s.fade ? (s.overlap ? `The last ${s.fade}s of each song overlap with the start of the next.` : `Fade out the last ${s.fade}s of each song, then fade into the next.`) : "Off"} disabled={needsEngine}>
           <Range value={s.fade} min={0} max={12} step={1} ticks={12} disabled={needsEngine} onChange={(fade) => set({ fade })} format={(v) => (v ? `${v}s` : "Off")} />
         </Row>
         <Row title="Use fades for" desc="Pick where fades happen. E.g. only albums, and keep playlists as they are." disabled={needsEngine || !s.fade} stack>
@@ -270,6 +277,10 @@ function AudioSection() {
             })}
           </div>
         </Row>
+        <Row title="Overlap songs" desc="The next song starts while the last one fades out, like Apple Music and Cider. Off: fade out, then fade in." disabled={needsEngine || !s.fade}>
+          <Switch on={s.overlap} disabled={needsEngine || !s.fade} onChange={(overlap) => set({ overlap })} label="Overlap songs" />
+        </Row>
+        {s.fade > 0 && <FadeStatusRow settings={s} engineOff={needsEngine} />}
         <Row title="Fade curve" desc={s.fadeCurve === "smooth" ? "Gentle start and finish (S-curve)." : s.fadeCurve === "equal-power" ? "Keeps the level feeling steady for longer, then drops." : "Straight line."} disabled={needsEngine || !s.fade}>
           <Segmented
             value={s.fadeCurve}
@@ -504,6 +515,7 @@ function AboutSection() {
       </Group>
       <ConnectionCheck />
       <EngineCheck />
+      <Troubleshooting />
     </div>
   );
 }
@@ -573,6 +585,59 @@ function ConnectionCheck() {
             </Row>
           );
         })}
+    </Group>
+  );
+}
+
+/** Library status, plus the two resets (see state/reset.ts). */
+function Troubleshooting() {
+  const lib = useStore(libraryStore);
+  const [busy, setBusy] = useState(false);
+  const run = async (fn: () => Promise<void>) => {
+    setBusy(true);
+    try {
+      await fn();
+    } catch (err) {
+      console.error("[orchard] reset failed", err);
+      setBusy(false);
+    }
+  };
+  const status = lib.refreshing
+    ? "Checking…"
+    : lib.error
+      ? `Apple Music refused the last request: ${lib.error}`
+      : lib.loaded
+        ? `${lib.playlists.length} playlists loaded`
+        : "Not loaded yet";
+  return (
+    <Group title="Troubleshooting" note="If your playlists or library look wrong or empty, try Reload library data first. Reset everything is the bigger hammer: you'll sign in to Apple Music again.">
+      <Row title="Your library" desc={status}>
+        <button className="btn small-btn" onClick={() => void loadPlaylists().catch(() => {})} disabled={lib.refreshing}>
+          Check again
+        </button>
+      </Row>
+      <Row title="Reload library data" desc="Throws away Orchard's saved copies of your playlists, albums, Home shelves and Friends, then loads them fresh from Apple Music. Nothing else changes.">
+        <button className="btn small-btn" disabled={busy} onClick={() => void run(reloadLibraryData)}>
+          Reload
+        </button>
+      </Row>
+      <Row title="Reset everything" desc="Also signs you out and clears Apple Music's stored data and cookies in Orchard, then restarts it so you sign in fresh. Kept: Orchard's settings, your Listen List, New releases, your queue and loudness data.">
+        <button
+          className="btn small-btn btn-danger"
+          disabled={busy}
+          onClick={async () => {
+            const ok = await confirmDialog({
+              title: "Reset everything?",
+              message: "Orchard will sign you out of Apple Music, clear Apple Music's stored data and cookies, and reload. You'll need to sign in again. Your Orchard settings, Listen List, New releases, queue and loudness data are kept. Your Apple Music library itself isn't touched.",
+              confirmLabel: "Reset and sign out",
+              danger: true,
+            });
+            if (ok) void run(resetEverything);
+          }}
+        >
+          Reset…
+        </button>
+      </Row>
     </Group>
   );
 }
@@ -976,4 +1041,26 @@ function HeadphoneCorrection({ disabled }: { disabled: boolean }) {
       </Row>
     </Group>
   );
+}
+
+/** Live answer to "will the next song fade?": where you're playing from, and the last fade. */
+function FadeStatusRow({ settings: s, engineOff }: { settings: AudioSettings; engineOff: boolean }) {
+  const f = useStore(fadeStatusStore);
+  const [, tick] = useState(0);
+  useEffect(() => {
+    const t = setInterval(() => tick((n) => n + 1), 15_000);
+    return () => clearInterval(t);
+  }, []);
+  const label = [...FADE_CONTEXTS, { id: "local", label: "Local files" }].find((c) => c.id === f.context)?.label ?? "Everything else";
+  const on = s.fadeContexts.includes(f.context);
+  const ago = f.lastFadeAt ? Math.round((Date.now() - f.lastFadeAt) / 60_000) : null;
+  const status = engineOff
+    ? "Fades need Orchard Audio, which is off."
+    : on
+      ? `Playing from: ${label}. The next song change will crossfade.`
+      : `Playing from: ${label}. Fades are off for ${label.toLowerCase()}, so songs won't fade. Turn on “${label}” above.`;
+  const how = f.lastMode === "overlap" ? "overlapped" : f.lastMode === "fade" ? "faded out, then in" : "";
+  const last = f.lastFadeAt ? `Last crossfade: ${f.lastFadeSeconds}s${how ? `, ${how}` : ""}, ${ago === 0 ? "just now" : `${ago} min ago`}.` : "No crossfade yet since Orchard started.";
+  const issue = s.overlap && f.overlapIssue && on ? ` The last song couldn't overlap: ${f.overlapIssue}.` : "";
+  return <Row title="Right now" desc={`${status} ${last}${issue}`} />;
 }

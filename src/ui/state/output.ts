@@ -93,6 +93,7 @@ export function activeMediaElement(): HTMLMediaElement | null {
   let best: HTMLMediaElement | null = null;
   const consider = (el: HTMLMediaElement) => {
     if (!el.src && !el.srcObject && !el.currentSrc) return;
+    if (el.dataset.orchardDeck === "1") return; // the crossfade's second player, not what's "now playing"
     if (!best || (best.paused && !el.paused)) best = el;
   };
   elements.forEach(consider);

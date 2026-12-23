@@ -19,7 +19,9 @@ export type Route =
   | { name: "settings" }
   | { name: "new" }
   | { name: "local" }
-  | { name: "listen" };
+  | { name: "listen" }
+  | { name: "friends" }
+  | { name: "friend"; id: string };
 
 export type NavAction = "push" | "replace" | "back" | "forward" | "tab";
 export type Tab = { id: number; stack: Route[]; index: number };
@@ -168,13 +170,14 @@ const FIXED: Partial<Record<Route["name"], string>> = {
   new: "New",
   local: "Local Files",
   listen: "Listen List",
+  friends: "Friends",
 };
 
 export function routeLabel(r: Route, titles: Record<string, string> = titleStore.get().titles): string {
   if (FIXED[r.name]) return FIXED[r.name]!;
   if (r.name === "search") return `“${r.term}”`;
   if (r.name === "artistView") return r.title;
-  return titles[titleKey(r)] ?? (r.name === "playlist" ? "Playlist" : r.name === "album" ? "Album" : "Artist");
+  return titles[titleKey(r)] ?? (r.name === "playlist" ? "Playlist" : r.name === "album" ? "Album" : r.name === "friend" ? "Profile" : "Artist");
 }
 
 /** Route for an Apple Music resource, or null if it isn't a page (e.g. a song). */

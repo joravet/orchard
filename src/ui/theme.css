@@ -2711,3 +2711,230 @@ a {
     display: none;
   }
 }
+
+/* Lyrics at the very top: nothing above the first line, so no top fade (it
+   used to cut off the first line of songs without a "…" intro). The fade
+   returns as soon as lines scroll up out of view. */
+.lyrics.at-top {
+  -webkit-mask-image: linear-gradient(180deg, #000 0, #000 84%, transparent 100%);
+  mask-image: linear-gradient(180deg, #000 0, #000 84%, transparent 100%);
+}
+.lyrics.plain .lyrics-list {
+  padding-top: 8px;
+}
+
+/* ---------- Friends ---------- */
+.friend-avatar.art,
+.friend-avatar {
+  flex: none;
+  border-radius: 50%;
+  box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.08);
+}
+.friends-me {
+  display: flex;
+  align-items: center;
+  gap: 18px;
+  width: 100%;
+  margin: 2px 0 30px;
+  padding: 14px 18px;
+  border: 1px solid var(--line);
+  border-radius: 16px;
+  background: radial-gradient(130% 170% at 0% 0%, rgba(var(--amb-a), 0.32), transparent 62%), rgba(255, 255, 255, 0.045);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.05);
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+  transition: background-color 0.15s;
+}
+.friends-me:hover {
+  background-color: rgba(255, 255, 255, 0.07);
+}
+.friends-me .friend-avatar {
+  width: 72px;
+  height: 72px;
+}
+.friends-me-text {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+.friends-me-name {
+  font-family: var(--font-display);
+  font-size: 22px;
+  font-weight: 800;
+  letter-spacing: -0.025em;
+}
+.friends-me-meta,
+.friend-hero-meta {
+  color: var(--text-2);
+  font-size: 12.5px;
+  font-variant-numeric: tabular-nums;
+}
+.friend-list {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.friend-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  border-radius: 12px;
+  transition: background-color 0.12s;
+}
+.friend-row:hover {
+  background: rgba(255, 255, 255, 0.045);
+}
+.friend-row-main {
+  display: flex;
+  flex: 1;
+  align-items: center;
+  gap: 12px;
+  min-width: 0;
+  padding: 8px 10px;
+  border: 0;
+  border-radius: 12px;
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.friend-row-main .friend-avatar {
+  width: 44px;
+  height: 44px;
+}
+.friend-row-text {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+.friend-row-name {
+  font-weight: 600;
+  letter-spacing: -0.01em;
+}
+.friend-row-sub {
+  overflow: hidden;
+  color: var(--text-2);
+  font-size: 12.5px;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.friend-row-peek {
+  display: flex;
+  flex: none;
+  gap: 6px;
+}
+.friend-row-peek .art {
+  width: 36px;
+  height: 36px;
+  border-radius: 7px;
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.25);
+}
+.friend-actions {
+  display: flex;
+  flex: none;
+  gap: 6px;
+  padding-right: 10px;
+}
+.friend-row > .btn {
+  flex: none;
+  margin-right: 10px;
+}
+.friends-search {
+  max-width: 360px;
+  margin-bottom: 10px;
+  padding: 0 12px;
+  gap: 8px;
+  display: flex;
+  align-items: center;
+}
+.friends-search input {
+  flex: 1;
+  min-width: 0;
+  border: 0;
+  outline: 0;
+  background: none;
+  color: var(--text);
+  font: inherit;
+}
+.friends-search input::placeholder {
+  color: var(--text-3);
+}
+.friends-note {
+  max-width: 56ch;
+  margin: 8px 0 24px;
+  color: var(--text-2);
+}
+.friends-note h2 {
+  margin-bottom: 6px;
+  color: var(--text);
+  font-size: 20px;
+  font-weight: 700;
+  letter-spacing: -0.02em;
+}
+.friends-note p {
+  margin-bottom: 14px;
+}
+.friend-hero {
+  display: flex;
+  align-items: center;
+  gap: 28px;
+  margin: 10px 0 34px;
+}
+.friend-hero .friend-avatar {
+  width: 140px;
+  height: 140px;
+  box-shadow: 0 24px 60px rgba(0, 0, 0, 0.5), 0 0 0 1px rgba(255, 255, 255, 0.06);
+}
+.friend-hero-text {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+}
+.friend-hero-name {
+  font-family: var(--font-display);
+  font-size: clamp(28px, 3.6vw, 44px);
+  font-weight: 800;
+  line-height: 1.05;
+  letter-spacing: -0.035em;
+  overflow-wrap: anywhere;
+}
+@container (max-width: 560px) {
+  .friend-hero {
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 16px;
+  }
+  .friend-hero .friend-avatar {
+    width: 104px;
+    height: 104px;
+  }
+  .friend-row-peek {
+    display: none;
+  }
+}
+
+
+/* Sidebar: playlists couldn't be loaded/refreshed (the last good list stays shown) */
+.nav-error {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 6px;
+  margin: 4px 10px 8px;
+  padding: 8px 10px;
+  border-radius: 10px;
+  background: color-mix(in oklab, var(--accent) 10%, transparent);
+  color: var(--text-2, rgba(255, 255, 255, 0.72));
+  font-size: 12px;
+  line-height: 1.35;
+}

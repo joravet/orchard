@@ -4,7 +4,7 @@
  * Catalog ids: playlists "pl.", numeric for albums/artists/songs.
  */
 import { api, fetchAll, fetchPage, storefront } from "./bridge";
-import { fetchAllFast, isNotFound, withRetry } from "../lib/paging";
+import { IncompleteError, fetchAllFast, isNotFound, withRetry } from "../lib/paging";
 import type { Resource } from "./types";
 
 export const isLibraryId = (id: string) => /^(p|l|r|i)\./.test(id);
@@ -55,11 +55,11 @@ function collectionBase(kind: CollectionKind, id: string): string {
   return lib ? `/v1/me/library/albums/${id}` : `/v1/catalog/${storefront()}/albums/${id}`;
 }
 
-export async function getCollectionMeta(kind: CollectionKind, id: string): Promise<Resource> {
+export async function getCollectionMeta(kind: CollectionKind, id: string, background = false): Promise<Resource> {
   const base = collectionBase(kind, id);
   let page;
   if (isLibraryId(id)) {
-    page = await withRetry(() => api(base));
+    page = await withRetry(() => api(base, {}, { background }));
   } else {
     // Catalog items: also ask whether it's already in your library.
     page = await api(base, { relate: "library" }).catch(() => withRetry(() => api(base)));
@@ -71,10 +71,22 @@ export async function getCollectionMeta(kind: CollectionKind, id: string): Promi
 export async function getCollectionTracks(
   kind: CollectionKind,
   id: string,
-  onProgress?: (soFar: Resource[], total?: number) => void
+  onProgress?: (soFar: Resource[], total?: number) => void,
+  background = false
 ): Promise<Resource[]> {
+  const load = (concurrency: number) =>
+    fetchAllFast((path, params) => api(path, params, { background }), `${collectionBase(kind, id)}/tracks`, {}, { onProgress, concurrency });
   try {
-    return await fetchAllFast((path, params) => api(path, params), `${collectionBase(kind, id)}/tracks`, {}, { onProgress });
+    // Background loads (the membership index) take it slower so they never crowd out what you're looking at.
+    try {
+      return await load(background ? 2 : 8);
+    } catch (err) {
+      // Came up short of Apple's own total: one more, slower try before giving up.
+      if (!(err instanceof IncompleteError)) throw err;
+      console.warn(`[orchard] ${kind} ${id}: ${err.message}; trying again more slowly`);
+      await new Promise((r) => setTimeout(r, 2000));
+      return await load(2);
+    }
   } catch (err) {
     // Empty library playlists return 404 on /tracks.
     if (isNotFound(err)) return [];

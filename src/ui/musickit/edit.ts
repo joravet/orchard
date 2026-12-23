@@ -5,7 +5,7 @@
  * Removing a song from a playlist is done by the song's id, never by its
  * position, so it works no matter how the list is sorted or filtered.
  */
-import { api, mk, storefront } from "./bridge";
+import { api, checkApi, mk, storefront } from "./bridge";
 import type { MusicKitInstance, Resource } from "./types";
 import { catalogIdOf, libraryIdOf } from "../lib/ids";
 
@@ -42,7 +42,7 @@ export async function request<T = unknown>(method: string, path: string, opts: R
     return text ? (JSON.parse(text) as T) : undefined;
   }
 
-  const res = await m.api.music(path, opts.params ?? {}, { fetchOptions: { method, body } });
+  const res = checkApi(await m.api.music(path, opts.params ?? {}, { fetchOptions: { method, body } }), path);
   return res?.data as T | undefined;
 }
 

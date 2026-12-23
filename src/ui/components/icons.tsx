@@ -46,6 +46,7 @@ import {
   ThumbsDown,
   Trash2,
   UserRound,
+  UsersRound,
   X,
   type LucideIcon,
 } from "lucide-react";
@@ -140,6 +141,7 @@ export const EqIcon = wrap(SlidersHorizontal);
 export const PaletteIcon = wrap(Palette);
 export const InfoIcon = wrap(Info);
 export const UserIcon = wrap(UserRound);
+export const FriendsIcon = wrap(UsersRound);
 export const FolderIcon = wrap(FolderOpen);
 export const MoonIcon = wrap(Moon);
 export const ListTodoIcon = wrap(ListTodo);

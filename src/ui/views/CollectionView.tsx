@@ -126,8 +126,13 @@ export function CollectionView({ kind, id, highlight }: { kind: "playlist" | "al
   if (!col.meta && !col.tracks.length) return <Loading />;
 
   const meta = col.meta ?? { id, type: kind };
+  // A load that failed partway: say so, never pass the partial list off as the whole playlist.
+  const stopped = !col.complete && !!col.error;
+  const stopReason = stopped ? (col.error instanceof Error ? col.error.message : String(col.error)).replace(/: \/v1\/.*$/, "") : "";
   const loadingLabel = !col.complete
-    ? `Loading songs… ${nf.format(col.loaded)}${col.total ? ` of ${nf.format(col.total)}` : ""}`
+    ? stopped
+      ? `Only ${nf.format(col.loaded)}${col.total ? ` of ${nf.format(col.total)}` : ""} songs loaded (${stopReason}).`
+      : `Loading songs… ${nf.format(col.loaded)}${col.total ? ` of ${nf.format(col.total)}` : ""}`
     : null;
 
   return (
@@ -189,8 +194,22 @@ export function CollectionView({ kind, id, highlight }: { kind: "playlist" | "al
                 Show all
               </button>
             </span>
+          ) : col.error && col.complete ? (
+            <span className="list-status-msg">
+              Couldn't check Apple Music for changes ({(col.error instanceof Error ? col.error.message : String(col.error)).replace(/: \/v1\/.*$/, "")}).{" "}
+              <button className="link accent" onClick={col.refresh}>
+                Try again
+              </button>
+            </span>
           ) : col.refreshing && col.complete ? (
             <span className="muted" title="Checking Apple Music for changes to this playlist">Updating…</span>
+          ) : stopped ? (
+            <span className="list-status-msg">
+              {loadingLabel}{" "}
+              <button className="link accent" onClick={col.refresh}>
+                Try again
+              </button>
+            </span>
           ) : loadingLabel ? (
             <span className="muted">{loadingLabel}</span>
           ) : null}
@@ -407,7 +426,7 @@ function LibraryButton({ meta, kind }: { meta: Resource; kind: string }) {
       await removeContainerFromLibrary(type, libId);
       setAdded(false);
       notify(`Removed “${name}” from your library`, 3000);
-      if (kind === "playlist") void loadPlaylists();
+      if (kind === "playlist") void loadPlaylists().catch(() => {}); // a failure shows in the sidebar
       // A library album page has nothing left to show: switch to the Apple Music version.
       const catalogId = meta.attributes?.playParams?.catalogId;
       if (isLib) navigate(catalogId ? { name: "album", id: catalogId } : { name: "albums" }, { replace: true });
@@ -424,7 +443,7 @@ function LibraryButton({ meta, kind }: { meta: Resource; kind: string }) {
       await addToLibrary(type, [meta.id]);
       setAdded(true);
       notify(`Added “${name}” to your library`, 2500);
-      if (kind === "playlist") void loadPlaylists();
+      if (kind === "playlist") void loadPlaylists().catch(() => {}); // a failure shows in the sidebar
     } catch (err) {
       notify(`Couldn't add to library: ${errText(err)}`, 6000);
     } finally {

@@ -32,6 +32,7 @@ import { SettingsView } from "./views/SettingsView";
 import { NewView } from "./views/NewView";
 import { LocalView } from "./views/LocalView";
 import { ListenView } from "./views/ListenView";
+import { FriendsView, FriendView } from "./views/FriendsView";
 import { DropZone } from "./components/DropZone";
 import { Loading } from "./views/common";
 import { isMac, isWindows } from "./native";
@@ -233,5 +234,9 @@ function RouteView({ route }: { route: Route }) {
       return <LocalView />;
     case "listen":
       return <ListenView />;
+    case "friends":
+      return <FriendsView />;
+    case "friend":
+      return <FriendView key={route.id} id={route.id} />;
   }
 }

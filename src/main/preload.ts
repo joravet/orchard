@@ -51,6 +51,8 @@ contextBridge.exposeInMainWorld("orchardNative", {
     call: (method: string, params: Record<string, string>, opts: { signed?: boolean; post?: boolean } = {}) =>
       ipcRenderer.invoke("orchard:lastfm:call", method, params, opts),
   },
+  /** Clear the sign-in cookies and Apple's caches (Settings → About → Reset everything). */
+  resetSession: () => ipcRenderer.invoke("orchard:reset-session") as Promise<boolean>,
   /** Fetch a text file from an allow-listed host (AutoEQ headphone profiles). */
   fetchText: (url: string) => ipcRenderer.invoke("orchard:fetch-text", url),
 

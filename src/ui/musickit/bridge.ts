@@ -3,6 +3,8 @@
  * and wraps the Apple Music API with paging helpers.
  */
 import { splitNext } from "../lib/queue";
+import { apiError, apiFailure } from "../lib/paging";
+import { createLimiter } from "../lib/limiter";
 import type { ApiPage, MusicKitInstance, Resource } from "./types";
 
 type MusicKitGlobal = { getInstance?: () => MusicKitInstance | undefined };
@@ -48,9 +50,23 @@ export function storefront(): string {
 // API
 // ---------------------------------------------------------------------------
 
-export async function api(path: string, params: Record<string, unknown> = {}): Promise<ApiPage> {
-  const res = await mk().api.music(path, params);
-  return (res?.data ?? {}) as ApiPage;
+/** At most 8 Apple Music requests at once across Orchard; background work gets 2 of them (see lib/limiter). */
+const limiter = createLimiter(8, 2);
+
+export async function api(path: string, params: Record<string, unknown> = {}, opts: { background?: boolean } = {}): Promise<ApiPage> {
+  const res = await limiter.run(() => mk().api.music(path, params), opts.background);
+  return (checkApi(res, path)?.data ?? {}) as ApiPage;
+}
+
+/**
+ * Every MusicKit `api.music()` answer goes through here: newer MusicKit
+ * resolves HTTP errors instead of throwing them, so throw them ourselves.
+ * (Otherwise a refused request reads as an empty library.)
+ */
+export function checkApi<T>(res: T, path: string): T {
+  const failed = apiFailure(res);
+  if (failed) throw apiError(path, failed);
+  return res;
 }
 
 /**

@@ -11,19 +11,23 @@ import { Artwork } from "./Artwork";
 import { SearchBox } from "./TopBar";
 import { openContextMenu, type MenuItem } from "./ContextMenu";
 import { canDeletePlaylist, confirmDeletePlaylist } from "./playlistActions";
-import { ChevronRight, FolderIcon, ListTodoIcon, Disc, Gear, Home, ListIcon, Mic, Note, Refresh, Sparkle } from "./icons";
+import { ChevronRight, FolderIcon, FriendsIcon, ListTodoIcon, Disc, Gear, Home, ListIcon, Mic, Note, Refresh, Sparkle } from "./icons";
 import { releasesStore, startReleaseSchedule, unseenCount } from "../state/releases";
 import { openSettings, uiStore } from "../state/ui";
+import { loadSocial, socialStore } from "../state/social";
+
+/** Reload the playlist list; a failure shows under Playlists (the last good list stays). */
+const refreshPlaylists = () => void loadPlaylists().catch(() => {});
 
 export function Sidebar() {
   const route = currentRoute(useStore(routerStore));
   const authorized = useStoreSelector(playerStore, (s) => s.authorized);
-  const { playlists } = useStore(libraryStore);
+  const { playlists, error: playlistsError, refreshing: playlistsRefreshing } = useStore(libraryStore);
   const { pins } = useStore(pinStore);
 
   useEffect(() => {
     if (!authorized) return;
-    void loadPlaylists().catch((err) => console.error("[orchard] playlists failed", err));
+    refreshPlaylists();
     // Build the "which playlists is this song in" index in the background.
     const t = setTimeout(() => void startIndexing(), 4000);
     return () => clearTimeout(t);
@@ -53,6 +57,14 @@ export function Sidebar() {
 
   useEffect(() => {
     if (authorized) startReleaseSchedule();
+  }, [authorized]);
+
+  // Friends in the background (Home's "Friends Are Listening To" and the requests badge).
+  const pendingCount = useStoreSelector(socialStore, (s) => s.pending.length);
+  useEffect(() => {
+    if (!authorized) return;
+    const t = setTimeout(() => void loadSocial(), 6000);
+    return () => clearTimeout(t);
   }, [authorized]);
 
   const item = (target: Route, label: string, icon: ReactNode, badge?: number) => {
@@ -86,6 +98,7 @@ export function Sidebar() {
         {item({ name: "home" }, "Home", <Home />)}
         {item({ name: "new" }, "New", <Sparkle />, newCount)}
         {item({ name: "listen" }, "Listen List", <ListTodoIcon />)}
+        {item({ name: "friends" }, "Friends", <FriendsIcon />, pendingCount)}
         <div className="nav-scroll">
           {label("library", "Library")}
           {open("library") && (
@@ -117,7 +130,7 @@ export function Sidebar() {
           {label(
             "playlists",
             "Playlists",
-            <button className="icon-btn tiny" onClick={() => void loadPlaylists()} title="Refresh playlists" aria-label="Refresh playlists">
+            <button className="icon-btn tiny" onClick={refreshPlaylists} title="Refresh playlists" aria-label="Refresh playlists">
               <Refresh size={13} />
             </button>
           )}
@@ -145,6 +158,16 @@ export function Sidebar() {
               </button>
             );
           })}
+          {open("playlists") && playlistsError && (
+            <div className="nav-error" role="status">
+              <span>
+                {playlists.length ? "Couldn't refresh your playlists" : "Couldn't load your playlists"} ({playlistsError.replace(/: \/v1\/.*$/, "")}).
+              </span>
+              <button className="btn small-btn" onClick={refreshPlaylists} disabled={playlistsRefreshing}>
+                {playlistsRefreshing ? "Trying…" : "Try again"}
+              </button>
+            </div>
+          )}
         </div>
       </nav>
       <div className="sidebar-foot">

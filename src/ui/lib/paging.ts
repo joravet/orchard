@@ -23,13 +23,41 @@ export type FastOptions = {
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
+export type ApiFailure = { status: number; code?: string; title?: string };
+type ApiErrorItem = { status?: string | number; code?: string; title?: string };
+
+/**
+ * Did an Apple Music API call fail? Newer MusicKit (seen in 2646.9.0) no
+ * longer throws for HTTP errors: `api.music()` resolves with
+ * `{ status: 403, errors: [...], data: { errors: [...] } }`. Read as a normal
+ * answer, that is "no data", which made every error look like an empty
+ * library (empty sidebar, playlists cached as 0 songs). Returns the failure,
+ * or null for a real answer.
+ */
+export function apiFailure(res: unknown): ApiFailure | null {
+  if (!res || typeof res !== "object") return null;
+  const r = res as { status?: unknown; errors?: ApiErrorItem[]; data?: { errors?: ApiErrorItem[]; data?: unknown } };
+  const errs = Array.isArray(r.errors) ? r.errors : Array.isArray(r.data?.errors) ? r.data!.errors : undefined;
+  const first = errs?.[0];
+  const detail = { code: first?.code, title: first?.title };
+  if (typeof r.status === "number" && r.status >= 400) return { status: r.status, ...detail };
+  // No HTTP status to go by: an error list with no data is a failure.
+  if (first && r.data?.data === undefined) return { status: Number(first.status) || 0, ...detail };
+  return null;
+}
+
+/** The failure as a thrown error that the rest of Orchard understands (`status` for isNotFound / withRetry, text for logs). */
+export function apiError(path: string, f: ApiFailure): Error & { status: number; errorCode?: string } {
+  return Object.assign(new Error(`Apple Music ${f.status || "error"}${f.title ? ` ${f.title}` : ""}: ${path.split("?")[0]}`), { status: f.status, errorCode: f.code });
+}
+
 export function isNotFound(err: unknown): boolean {
   const e = err as { status?: number; errorCode?: string; message?: string } | undefined;
   return e?.status === 404 || /\b404\b|NOT_FOUND/i.test(`${e?.errorCode ?? ""} ${e?.message ?? String(err)}`);
 }
 
-/** Retries transient failures (429 rate limit, 5xx, network) with backoff. */
-export async function withRetry<T>(fn: () => Promise<T>, attempts = 4, baseDelay = 400): Promise<T> {
+/** Retries transient failures (429 rate limit, 5xx, network) with backoff: about 12 s of patience in all. */
+export async function withRetry<T>(fn: () => Promise<T>, attempts = 6, baseDelay = 400): Promise<T> {
   let lastErr: unknown;
   for (let i = 0; i < attempts; i++) {
     try {
@@ -81,7 +109,9 @@ export async function fetchAllFast(
   emit(true);
 
   if (!first.next || (first.data?.length ?? 0) === 0) {
-    return pages[0]!;
+    const only = pages[0]!;
+    if (total !== undefined && only.length < total - Math.max(5, Math.floor(total * 0.01))) throw new IncompleteError(only.length, total);
+    return only;
   }
 
   const next = splitNext(first.next);
@@ -133,7 +163,25 @@ export async function fetchAllFast(
 
   await Promise.all(Array.from({ length: concurrency }, worker));
   const all = contiguous(endIdx);
+  // Apple states the list's size on every page (meta.total). A list that
+  // comes up short of it was cut off by a bad answer partway (a refused,
+  // empty or missing page), never complete: fail rather than pass it off
+  // as the whole list. (A few songs of slack for Apple's own counting.)
+  if (total !== undefined && all.length < total - Math.max(5, Math.floor(total * 0.01))) {
+    throw new IncompleteError(all.length, total);
+  }
   total = total ?? all.length;
   emit(true);
   return all;
+}
+
+/** A list that loaded fewer items than Apple said it has. */
+export class IncompleteError extends Error {
+  readonly loaded: number;
+  readonly total: number;
+  constructor(loaded: number, total: number) {
+    super(`Apple Music sent ${loaded.toLocaleString("en-US")} of ${total.toLocaleString("en-US")} songs`);
+    this.loaded = loaded;
+    this.total = total;
+  }
 }

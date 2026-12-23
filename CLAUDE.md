@@ -56,7 +56,7 @@ Orchard needs no developer token.
 - **Dependencies:** `music-metadata` (local file tags and covers),
   `lucide-react`, `@fontsource-variable/inter`.
 - **Tests:** `node --test --experimental-strip-types test/*.test.ts`. There
-  are 70 tests, all passing. They cover pure logic in `src/ui/lib/*` only
+  are 93 tests, all passing. They cover pure logic in `src/ui/lib/*` only
   (`lib/playqueue.ts` holds the testable parts of the playback core).
 - **Lint:** `npm run lint` (ESLint, React hooks rules only; tsc covers the rest).
   Imports inside `lib/` used by tests need explicit `.ts` extensions.
@@ -100,7 +100,9 @@ src/ui/
               edit.ts (playlist edits, create, delete), lyrics.ts,
               popularity.ts (album "popular" dots), types.ts
   state/      player.ts  (the playback core, see below)
-              audio.ts   (Web Audio engine)
+              audio.ts   (Web Audio engine, incl. true crossfades)
+              deck.ts    (the crossfade's second player: MusicKit in a
+                         hidden frame, or a second <audio> for local files)
               output.ts  (output device + media-element src hook)
               collections.ts, membership.ts (playlist membership/edits),
               local.tsx (local library; renamed from .ts), releases.ts (New tab),
@@ -111,7 +113,8 @@ src/ui/
   lib/        Pure logic: queue, ids (filter/membership), sort, paging, clock
               (smooth lyric clock), loudness (BS.1770, EQ presets, AutoEQ
               parse, ESTIMATED_PROFILES), listparse (CSV + buildReel),
-              discover, artists, palette, scrobble, lyrics-parse, cache
+              discover, artists, palette, scrobble, lyrics-parse, crossfade
+              (timing + measureLag), cache
               (IndexedDB "orchard-cache" + slimTrack), marquee, hooks
   components/ PlayerBar (Transport, SeekRow, Slider, NowCard...), TrackList
               (virtualized, ROW px), QueuePanel, Lyrics, TopBar, Sidebar,
@@ -218,9 +221,8 @@ test/         node:test unit tests
   biquads) → preamp → 10-band EQ → M/S width → crossfeed → limiter → volume.
   K-weighted meters tap the input.
 - **Loudness normalization:** BS.1770 gating (`lib/loudness.ts`), with the
-  measured loudness cached per song. Fades are fade-out then fade-in;
-  MusicKit can't play two songs at once, so there are no true overlapping
-  crossfades.
+  measured loudness cached per song.
+- **True crossfades** (setting `overlap`, on by default; see below).
 - **Silence safety:** the engine used to turn itself off after 6 s of
   silence, which quiet intros and uploaded songs triggered. Now:
   - Once any real sound is heard, `audio.verified` is set and the check never
@@ -350,9 +352,130 @@ test/         node:test unit tests
   else the song's `composerName`, shown after the last line.
 - **Albums start in order:** clicking a song in an album you aren't already
   playing turns shuffle off (`sourceStore` tells which collection is playing).
+- **Friends** (`state/social.ts`, `views/FriendsView.tsx`, pure parts in
+  `lib/social.ts`): the endpoints music.apple.com itself uses, found in its
+  bundle: `/v1/me/social/profile` (include followers, followees,
+  pending-followers, shared-playlists, listening-to; extend followState),
+  `/v1/social/{sf}/social-profiles?ids=` (100 per call), POST/DELETE
+  `/v1/me/social/profile/followees`, POST `…/followers` (accept), DELETE
+  `…/pending-followers` (decline), `/v1/social/{sf}/search`. A 404 or empty
+  profile = "no profile" state. Home has "Friends Are Listening To". Verified
+  in the mock only (mock data: `socialMock`, `window.__mockNoSocial`,
+  `window.__mockSocialNoInclude`). Social calls go through `socialFetch`: MusicKit's
+  own client first, then a fetch exactly like Apple's (cookies via
+  `credentials: "include"`, `l` + `platform=web`); the plain `request()` helper
+  failed for these on his account. Errors show the HTTP code. If the combined
+  profile request is refused, lists load from their own endpoints.
+- **Song fades:** a new song gets a fade-in **only if the sound was faded
+  down before it** (song fade-out, the quick fade of Next/Previous/pause, or
+  a crossfade): it's held silent and fades in when it actually starts
+  playing (`fadeInPending` + `ensureAudible`, with a meter-loop safety net).
+  The long fade-in only follows a fade-out; Next/Previous use the 0.25 s
+  smooth start. **A song that simply follows the last one leaves the level
+  alone**: `fadeIn()` used to drop every song change to silence and fade
+  back in, which he heard as a hiccup between songs (MusicKit often reports
+  the change after the new song's sound has started, and gapless changes
+  may send no new "playing" event). Clicking a song in a list starts it at
+  full level. Debug with `__orchardFade()` in DevTools. Fades also run from
+  MusicKit time updates (`onTime`), not only the meter loop. Settings shows a
+  live "Right now" line (`fadeStatusStore`). Albums are recognised by album
+  name alone (`inferContext`), so compilations and "feat." albums count.
+- **Lyrics top:** the list never sits below the top (no gap). The panel's top
+  fade (CSS mask) is switched off while the list is at the very top
+  (`.lyrics.at-top`), so the first line is never cut off.
 - **Playlist creation** happens in exactly one place: PlaylistPicker's "New
   playlist" + Done (`membership.newPlaylist`). Each creation is logged to
   localStorage `orchard.createdPlaylists`.
+- **True crossfades** (`state/audio.ts` "True crossfades" section,
+  `state/deck.ts`, pure parts in `lib/crossfade.ts`):
+  - MusicKit plays one song at a time, so a **second player** takes over the
+    old song's ending. For Apple songs it's a second MusicKit in a hidden
+    **same-origin iframe** inside the page (musickit.js from js-cdn,
+    configured with the page's developer token + user token,
+    `privateEnabled` so the overlap isn't reported as a play, mediaSession
+    stubbed). Its media element is fed into the **same AudioContext** (tail
+    chain: tailIn → tailNorm → tailFade → shared correction/EQ/limiter), so
+    EQ, normalization and the output device apply. Local files use a second
+    `<audio>` (`data-orchard-deck`, ignored by `connect()`, `appleElement`
+    and `activeMediaElement`).
+  - **One player per site:** every MusicKit writes its serial to
+    localStorage `mk-player-tsid`, and others pause on the `storage` event
+    (`isPrimaryPlayer = false`). Found with a hidden-window test on his
+    account: the main player paused at 1.9 s with no error; with the rule
+    bypassed, both played 60 s (so Apple's servers allow two streams). The
+    frame's Storage.prototype maps the key to `mk-player-tsid-orchard-deck`
+    and swallows those storage events.
+  - **Sequence:** `PREP_SECONDS` (15) before the crossfade the deck loads the
+    current song (catalog id first) and seeks ahead (`nextLead`). Coarse
+    alignment uses averaged element positions (they jitter ±40 ms). Fine
+    alignment measures the gap **from the sound** (`measureLag`:
+    normalized cross-correlation of two 32768-sample analysers, probeMain on
+    `input` and probeTail on `tailIn`; median of 5 readings) and closes it
+    with a short speed change (`speedCorrection`, preservesPitch off). In
+    step = within 6 ms (`ALIGN_TOLERANCE`), re-checked every 2 s. At
+    `fade` seconds left: 30 ms switch from main to deck (same song, same
+    spot), `advance("crossfade")`, the next song fades in over the full
+    `fade`, and the deck's tail fades out once the next song actually
+    plays (`startTailFade`, 2.5 s fallback), then stops.
+  - **Falls back** to fade-out-then-in for that song when it can't line up
+    in time, the deck can't load the song, overlap is blocked (repeat one,
+    sleep timer "end of song", reconnecting, last song, speed ≠ 1×, song not
+    through the engine) or "Overlap songs" is off. Pause/skip
+    (`fadeOutQuick`) stops the deck, with a short `holdUntil` so a line-up
+    doesn't restart during the pause fade. After two failed deck starts it
+    stops trying until restart.
+  - **Debug:** `__orchardFade().overlap` (phase, offsetMs, tail gain);
+    console lines start with `[orchard] crossfade:`. Settings "Right now"
+    shows whether the last change overlapped and why not.
+  - Mock: `__orchardMockDeck` is a 660 Hz stand-in, so since alignment is
+    measured from the sound it can't line up and Apple songs in the mock
+    always fall back ("couldn't measure the gap"). Local files (40 s tone +
+    noise) test the real alignment and the full crossfade. **Verified in the mock only; the iframe MusicKit has not
+    run on his machine yet.**
+  - Cider 2 said crossfade wasn't possible with MusicKit; Cider 4 has it via
+    its own engine, so there's no Cider approach to copy.
+- **Library resilience** (after the Dec 2026 "empty library" bug, see the
+  first Gotcha):
+  - The playlist list is saved (`library.playlists.v1` in IndexedDB) and
+    shown first; a failed refresh keeps it and shows "Couldn't refresh your
+    playlists (Apple Music 403 Forbidden)" + Try again under Playlists
+    (`libraryStore.error`).
+  - `revalidate` never replaces a cached playlist's songs with an empty list
+    unless `lastModifiedDate` changed, and refuses to save an entry with no
+    details and no songs. `readCache` ignores such damaged entries.
+  - Settings → About → **Troubleshooting** (`state/reset.ts`): "Your library"
+    status (Apple's last refusal), **Reload library data** (deletes the
+    `v1:`/`library.`/`home.`/`social.` cache keys, reloads), **Reset
+    everything** (also `unauthorize`, removes non-`orchard.` localStorage,
+    Apple's IndexedDB databases and sessionStorage, and via main
+    `orchard:reset-session` clears cookies + caches; keeps Orchard settings,
+    Listen List, releases, queue, loudness).
+  - Mock: `window.__mockApiFail = { "/v1/me/library": 403 }` or localStorage
+    `mock.apiFail` (same JSON, from startup) fails paths the 2646.9.0 way.
+  - **A list must match Apple's total** (`fetchAllFast`, otherwise as it
+    was originally): Apple states `meta.total` on every page of library
+    playlist tracks (recorded on his Liked: 11,527, 116 pages, and a burst
+    of 16 parallel pages came back clean). A list short of it by more than
+    max(5, 1%) throws `IncompleteError` ("Apple Music sent 1,100 of 11,000
+    songs"); `getCollectionTracks` retries once after 2 s at concurrency 2,
+    then fails, so a short list is never saved or shown as complete. This
+    is what saved his Liked as 1,100 and then 400 on the night Apple's
+    library was unsettled. (A "confirm the end" paging change tried first
+    was reverted: it guessed at the cause.)
+  - **Request limiter** (`lib/limiter.ts`, used by `api()`): at most 8
+    Apple requests at once, background work (`{ background: true }`: the
+    membership index) at most 2 and behind anything you're looking at.
+    `withRetry` waits ~12 s in all (6 attempts).
+  - **Background never mass-refetches:** indexing revalidates with
+    `background: true`, which ignores the `loader` mark; a copy from an older
+    loader (now `LOADER = 3`) is reloaded only when its page is opened. A
+    page you open never waits on a slow background load of the same playlist.
+  - Playlist page: a load that fails partway says "Only N of M songs
+    loaded (reason). Try again"; a failed refresh over a saved copy says
+    "Couldn't check Apple Music for changes (reason). Try again".
+  - Mock: library playlist tracks report `meta.total` like Apple.
+    `window.__mockGlitchOffset = 1100` gives one empty page at that offset
+    (`__mockGlitchSticky = true`: every time).
 - **"⚡ Tracknack"** is NOT Orchard. It's a third-party DJ service connected
   to his Apple Music account, and it refills a playlist weekly. He needs to
   disconnect it at tracknack.com.
@@ -429,6 +552,10 @@ mock-verified.
    connection is the likely cause. `disable-quic` is a guess.
 8. **Console noise:** `GET /v1/me/ratings/songs/<id>` returns 404 for unrated
    songs. That's normal, not a bug.
+9. **True crossfade:** mock-verified only. On his machine, check the console
+   for `[orchard] crossfade: second player ready` and `overlapping the next
+   song (… ms off)`, or the reason it fell back. Settings → Mixing → "Right
+   now" says "overlapped" or "faded out, then in".
 
 ### Next / ideas
 - **Memory** (~1.1 GB across 9 processes). Discussed but he said not now:
@@ -442,6 +569,12 @@ mock-verified.
   `npm run dist` (not yet used by him).
 
 ## Gotchas checklist
+- **MusicKit's `api.music()` no longer throws HTTP errors** (seen in
+  2646.9.0, Dec 2026): it resolves `{ status: 403, errors: [...], data: {
+  errors } }`. Every call must go through `checkApi()` (bridge.ts; `api()`
+  does it), which throws an error with `status` like before. Without it,
+  every refused request read as an empty library: empty sidebar, Liked
+  cached as 0 songs.
 - Don't trust MusicKit indexes; match songs by id (`matchesItem`).
 - One webRequest listener per event in Electron: extend the existing one.
 - Don't put big data in localStorage (shared quota with Apple's origin). Use

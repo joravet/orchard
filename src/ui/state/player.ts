@@ -15,7 +15,7 @@ import { artworkUrl, isPlayable, preparePlayable, shuffleKeepFirst, songId } fro
 import { createStore, loadSetting, saveSetting } from "./store";
 import { cacheGet, cacheSet, slimTrack } from "../lib/cache";
 import { chooseWindow, findInQueue, matchesItem, planUpNext, sameWindow, type SaveWindow } from "../lib/playqueue";
-import { applePlaybackTime, applyVolume, enginePeak, engineRoutes, ensureAudible, fadeBack, fadeOutQuick, onTime, onTrackChange, setPlayContext, setTransport, transitionHooks } from "./audio";
+import { applePlaybackTime, applyVolume, enginePeak, engineRoutes, ensureAudible, fadeBack, fadeOutQuick, onTime, onTrackChange, setPlayContext, setTransport, transitionHooks, type Transport } from "./audio";
 import { localFileUrl, localArtUrl } from "../native";
 
 export type NowPlaying = {
@@ -190,7 +190,9 @@ export type PlayContext = "album" | "playlist" | "library" | "artist" | "station
 function inferContext(tracks: Resource[]): PlayContext {
   if (tracks.length <= 1) return "song";
   const a = tracks[0].attributes;
-  const sameAlbum = tracks.every((t) => t.attributes?.albumName === a?.albumName && t.attributes?.artistName === a?.artistName);
+  // Same album name is enough: compilations and songs with guests ("feat.")
+  // have different artists on every track but are still one album.
+  const sameAlbum = !!a?.albumName && tracks.every((t) => t.attributes?.albumName === a.albumName);
   return sameAlbum ? "album" : "other";
 }
 
@@ -358,6 +360,12 @@ function notPlayingDuringHold(): void {
 const holding = () => Date.now() < transitionUntil;
 
 transitionHooks.beforeSkip = () => holdPlaying();
+transitionHooks.overlapBlocked = () => {
+  if (sleepEndOfSong) return "the sleep timer stops after this song";
+  if (playerStore.get().repeat === RepeatMode.one) return "repeat one is on";
+  if (netRecovery) return "the connection is being restored";
+  return null;
+};
 
 export async function togglePlay(): Promise<void> {
   endHold();
@@ -745,7 +753,7 @@ let localPos = -1;
 
 export const isLocalMode = () => playerStore.get().mode === "local";
 
-const localTransport = {
+const localTransport: Transport = {
   time: () => {
     const el = localEl;
     return el && el.duration ? { time: el.currentTime, duration: el.duration } : null;
@@ -753,6 +761,9 @@ const localTransport = {
   isPlaying: () => !!localEl && !localEl.paused,
   hasNext: () => localPos < localQueue.length - 1,
   skip: () => void localAdvance(true),
+  element: () => localEl,
+  // True crossfade: a second <audio> plays this file's ending.
+  crossfadeSource: () => (localEl?.src ? { kind: "file", url: localEl.src } : null),
 };
 
 // If the audio engine can't hear local files on this PC (it only gets
