@@ -2,3 +2,10 @@ node_modules/
 dist/
 release/
 *.log
+
+# Local AI tooling and working notes
+.claude/
+.cursor/
+.impeccable/
+CLAUDE.md
+PRODUCT.md

@@ -1,6 +1,0 @@
-{
-  "version": "0.0.1",
-  "configurations": [
-    { "name": "orchard-mock", "runtimeExecutable": "npx", "runtimeArgs": ["vite", "--config", "vite.dev.config.ts", "--port", "5199", "--open", "false"], "port": 5199 }
-  ]
-}
