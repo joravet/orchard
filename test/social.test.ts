@@ -1,6 +1,8 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { chunk, collectProfiles, friendsListening, toFriend } from "../src/ui/lib/social.ts";
+import { socialRefusal } from "../src/dev/social-rules.ts";
+import { chunk, collectProfiles, friendsListening, isSignatureRefusal, loadMyProfile, toFriend, type SocialGet } from "../src/ui/lib/social.ts";
+import { apiError } from "../src/ui/lib/paging.ts";
 import type { Resource } from "../src/ui/musickit/types.ts";
 
 const album = (id: string): Resource => ({ id, type: "albums", attributes: { name: `Album ${id}` } });
@@ -75,4 +77,74 @@ test("normalize: resolves a resources-map response into full resources", async (
   // A plain response (no map) passes through unchanged.
   const plain = { data: [{ id: "x", type: "social-profiles" }] };
   assert.equal(normalize(plain), plain);
+});
+
+/** An account with these many people in each list, behind Apple's rules. Records what was asked. */
+function account(counts: { followees: number; followers: number }, failAt?: string, status = 500) {
+  const asked: string[] = [];
+  const get: SocialGet = async (path, params) => {
+    const offset = Number(params.offset ?? 0);
+    asked.push(`${path.replace("/v1/me/social/profile", "") || "/"}@${offset}`);
+    const refused = socialRefusal(path, params);
+    if (refused) throw apiError(path, refused);
+    const kind = path.split("/").pop() as "profile" | keyof typeof counts;
+    if (failAt === `${kind}@${offset}`) throw apiError(path, { status });
+    if (kind === "profile") return { data: [{ id: "sp.me", type: "social-profiles", attributes: { name: "Me" } }] };
+    const end = Math.min(offset + Number(params.limit), counts[kind]);
+    const data = Array.from({ length: end - offset }, (_, i) => ({ id: `${kind}.${offset + i}`, type: "social-profiles", attributes: { name: "x" } }));
+    return { data, next: end < counts[kind] ? `${path}?offset=${end}` : undefined };
+  };
+  return { get, asked };
+}
+
+test("Apple's refusals: limits above 50, and anything with follow requests", () => {
+  const followees = "/v1/me/social/profile/followees";
+  assert.equal(socialRefusal(followees, { limit: "100" })?.code, "40005");
+  assert.equal(socialRefusal(followees, { limit: "50" }), null);
+  assert.equal(socialRefusal("/v1/me/social/profile", {}), null);
+  assert.equal(socialRefusal("/v1/me/social/profile", { include: "followers,followees,pending-followers" })?.code, "40013");
+  assert.equal(socialRefusal("/v1/me/social/profile/pending-followers", { limit: "50" })?.code, "40013");
+});
+
+test("isSignatureRefusal: only Apple's signature code", () => {
+  assert.equal(isSignatureRefusal(apiError("/x", { status: 400, code: "40013" })), true);
+  assert.equal(isSignatureRefusal(apiError("/x", { status: 400, code: "40005" })), false);
+  assert.equal(isSignatureRefusal(undefined), false);
+});
+
+test("loadMyProfile: every page of both lists under Apple's rules, follow requests marked as signed", async (t) => {
+  t.mock.method(console, "warn", () => {});
+  const { get, asked } = account({ followees: 120, followers: 50 });
+  const p = await loadMyProfile(get);
+  assert.equal(p?.me.name, "Me");
+  assert.equal(p?.following.length, 120);
+  assert.equal(p?.followers.length, 50);
+  assert.deepEqual(p?.pending, []);
+  assert.deepEqual(p?.gaps, { pending: "signed" });
+  assert.deepEqual(asked.filter((x) => x.startsWith("/followees")), ["/followees@0", "/followees@50", "/followees@100"]);
+});
+
+test("loadMyProfile: a page that fails keeps what came before and says so", async (t) => {
+  t.mock.method(console, "warn", () => {});
+  const p = await loadMyProfile(account({ followees: 120, followers: 3 }, "followees@50").get);
+  assert.equal(p?.following.length, 50);
+  assert.equal(p?.followers.length, 3);
+  assert.deepEqual(p?.gaps, { following: "failed", pending: "signed" });
+});
+
+test("loadMyProfile: a 404 list is empty, not a failure; you are always yourself", async (t) => {
+  t.mock.method(console, "warn", () => {});
+  const p = await loadMyProfile(account({ followees: 2, followers: 0 }, "followers@0", 404).get);
+  assert.deepEqual(p?.followers, []);
+  assert.deepEqual(p?.gaps, { pending: "signed" });
+  assert.equal(p?.me.followState, "self");
+});
+
+test("loadMyProfile: skipPending doesn't ask again; a failing profile throws; no profile is null", async (t) => {
+  t.mock.method(console, "warn", () => {});
+  const { get, asked } = account({ followees: 1, followers: 1 });
+  assert.deepEqual((await loadMyProfile(get, { skipPending: true }))?.gaps, { pending: "signed" });
+  assert.ok(!asked.some((x) => x.startsWith("/pending")));
+  await assert.rejects(loadMyProfile(account({ followees: 1, followers: 1 }, "profile@0").get), { status: 500 });
+  assert.equal(await loadMyProfile(async () => ({ data: [] })), null);
 });

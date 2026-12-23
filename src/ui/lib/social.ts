@@ -5,7 +5,9 @@
  * relationships followers, followees, pending-followers, shared-playlists and
  * listening-to, plus the followState attribute.
  */
-import type { Resource } from "../musickit/types";
+import type { ApiPage, Resource } from "../musickit/types";
+import { isNotFound } from "./paging.ts";
+import { splitNext } from "./queue.ts";
 
 export type FollowState = "following" | "notFollowing" | "requested" | "blocked" | "blockedBy" | "self";
 
@@ -22,7 +24,79 @@ export type Friend = {
   sharedPlaylists: Resource[];
   followers?: number;
   following?: number;
+  /** Apple refused what they play and share, so an empty list doesn't mean they share nothing. */
+  limited?: boolean;
 };
+
+/** Parts of the Friends page that can be missing on their own. */
+export type SocialPart = "following" | "followers" | "pending" | "listening";
+/** "signed": Apple only answers its own apps. "failed": an ordinary error, worth another try. */
+export type SocialGaps = Partial<Record<SocialPart, "signed" | "failed">>;
+
+/** Apple's lists of people answer at most 50 at a time (more is a 400, code 40005). */
+export const SOCIAL_PAGE = 50;
+const MAX_PAGES = 100;
+
+/**
+ * Apple wants some social requests signed by its own apps (400, code 40013).
+ * Orchard can't sign them and doesn't try: that part is shown as unavailable.
+ */
+export function isSignatureRefusal(err: unknown): boolean {
+  return (err as { errorCode?: unknown } | null)?.errorCode === "40013";
+}
+
+export const gapOf = (err: unknown): "signed" | "failed" => (isSignatureRefusal(err) ? "signed" : "failed");
+
+export type SocialGet = (path: string, params: Record<string, string>) => Promise<ApiPage | undefined>;
+
+/** Everyone in one of your lists, page by page. If a page fails, what came before it is kept along with the error. */
+export async function loadPeople(get: SocialGet, path: string): Promise<{ people: Friend[]; error?: unknown }> {
+  const people = new Map<string, Friend>();
+  let at: { path: string; params: Record<string, string> } = { path, params: {} };
+  try {
+    for (let i = 0; i < MAX_PAGES; i++) {
+      const page = await get(at.path, { ...at.params, limit: String(SOCIAL_PAGE) });
+      for (const r of page?.data ?? []) people.set(r.id, toFriend(r));
+      if (!page?.next) break;
+      at = splitNext(page.next);
+    }
+  } catch (error) {
+    // Apple answers 404 for a list with nobody (left) in it.
+    if (isNotFound(error)) return { people: [...people.values()] };
+    return { people: [...people.values()], error };
+  }
+  return { people: [...people.values()] };
+}
+
+export type MyProfile = { me: Friend; following: Friend[]; followers: Friend[]; pending: Friend[]; gaps: SocialGaps };
+
+/**
+ * Your profile and its lists, each from its own endpoint, so a part Apple
+ * refuses can't hide the rest. The profile is asked for without includes:
+ * the combined request music.apple.com makes needs Apple's signature.
+ * Null when the account has no profile; throws when the profile itself fails.
+ */
+export async function loadMyProfile(get: SocialGet, opts: { skipPending?: boolean } = {}): Promise<MyProfile | null> {
+  const base = "/v1/me/social/profile";
+  const r = (await get(base, {}))?.data?.[0];
+  if (!r) return null;
+  const gaps: SocialGaps = {};
+  const list = async (part: SocialPart, path: string) => {
+    const { people, error } = await loadPeople(get, path);
+    if (error !== undefined) {
+      gaps[part] = gapOf(error);
+      console.warn(`[orchard] friends: ${path} is ${gaps[part] === "signed" ? "only available to Apple's own apps" : "not loading"}`, error);
+    }
+    return people;
+  };
+  if (opts.skipPending) gaps.pending = "signed";
+  const [following, followers, pending] = await Promise.all([
+    list("following", `${base}/followees`),
+    list("followers", `${base}/followers`),
+    opts.skipPending ? [] : list("pending", `${base}/pending-followers`),
+  ]);
+  return { me: { ...toFriend(r), followState: "self" }, following, followers, pending, gaps };
+}
 
 type Rel = { data?: Resource[]; meta?: { total?: number } };
 

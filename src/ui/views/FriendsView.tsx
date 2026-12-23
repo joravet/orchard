@@ -7,7 +7,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { Artwork } from "../components/Artwork";
 import { Shelf } from "../components/MediaCard";
 import { Search } from "../components/icons";
-import { friendsListening } from "../lib/social";
+import { friendsListening, type SocialGaps } from "../lib/social";
 import { notify } from "../state/player";
 import { navigate, setRouteTitle } from "../state/router";
 import { answerRequest, follow, loadProfile, loadSocial, searchPeople, socialErrorText, socialStore, unfollow, type Friend } from "../state/social";
@@ -18,6 +18,26 @@ const plural = (n: number, one: string, many = `${one}s`) => `${n.toLocaleString
 
 function Avatar({ f, size }: { f: Pick<Friend, "artwork" | "name">; size: number }) {
   return <Artwork template={f.artwork} size={size} seed={f.name} round className="friend-avatar" />;
+}
+
+/** What's missing from the page and why, in plain words. Null when everything loaded. */
+function GapNote({ gaps }: { gaps: SocialGaps }) {
+  const parts = [
+    ["following", "who you follow"],
+    ["followers", "your followers"],
+    ["pending", "follow requests"],
+    ["listening", "what friends are listening to"],
+  ] as const;
+  const named = (why: "signed" | "failed") => new Intl.ListFormat("en", { type: "conjunction" }).format(parts.filter(([k]) => gaps[k] === why).map(([, label]) => label));
+  const signed = named("signed");
+  const failed = named("failed");
+  if (!signed && !failed) return null;
+  return (
+    <div className="friends-gaps muted" role="status">
+      {signed && <p>Apple only shows {signed} in its own apps. Open Apple Music on your phone or Mac to see that.</p>}
+      {failed && <p>Couldn't load {failed} just now. Refresh to try again.</p>}
+    </div>
+  );
 }
 
 export function FriendsView() {
@@ -87,7 +107,13 @@ export function FriendsView() {
         <span className="friends-me-text">
           <span className="friends-me-name">{me.name}</span>
           <span className="friends-me-meta">
-            {[me.handle ? `@${me.handle}` : null, plural(s.following.length, "following", "following"), plural(s.followers.length, "follower")].filter(Boolean).join(" · ")}
+            {[
+              me.handle ? `@${me.handle}` : null,
+              s.gaps.following ? null : plural(s.following.length, "following", "following"),
+              s.gaps.followers ? null : plural(s.followers.length, "follower"),
+            ]
+              .filter(Boolean)
+              .join(" · ")}
           </span>
         </span>
       </button>
@@ -99,6 +125,8 @@ export function FriendsView() {
           </button>
         </div>
       )}
+
+      <GapNote gaps={s.gaps} />
 
       {s.pending.length > 0 && <Requests people={s.pending} />}
 
@@ -123,6 +151,8 @@ export function FriendsView() {
               </li>
             ))}
           </ul>
+        ) : s.gaps.following ? (
+          <p className="muted">This list isn't available right now.</p>
         ) : (
           <p className="muted">You aren't following anyone yet. Find people below, or in the Apple Music app.</p>
         )}
@@ -299,7 +329,7 @@ export function FriendView({ id }: { id: string }) {
     const known = socialStore.get().following.find((x) => x.id === id) ?? (socialStore.get().me?.id === id ? socialStore.get().me : null);
     setState({ f: known ?? null, status: known ? "ready" : "loading" });
     loadProfile(id)
-      .then((f) => alive && setState(f ? { f, status: "ready" } : { f: null, status: "missing" }))
+      .then((f) => alive && setState(f ? { f: f.limited && known ? { ...known, limited: true } : f, status: "ready" } : { f: null, status: "missing" }))
       .catch((err) => alive && setState((s) => (s.f ? s : { f: null, status: "error", error: socialErrorText(err) })));
     return () => {
       alive = false;
@@ -355,7 +385,9 @@ export function FriendView({ id }: { id: string }) {
         <>
           <Shelf title="Listening To" items={f.listening} />
           <Shelf title="Shared Playlists" items={f.sharedPlaylists} />
-          {!f.listening.length && !f.sharedPlaylists.length && <p className="muted">Nothing shared on this profile yet.</p>}
+          {!f.listening.length && !f.sharedPlaylists.length && (
+            <p className="muted">{f.limited ? "Apple only shows what this profile plays and shares in its own apps." : "Nothing shared on this profile yet."}</p>
+          )}
         </>
       )}
     </div>

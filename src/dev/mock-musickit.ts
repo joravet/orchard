@@ -4,6 +4,7 @@
  * plain browser. Not used in the real app.
  */
 import type { ApiPage, MKMediaItem, Resource } from "../ui/musickit/types";
+import { socialRefusal } from "./social-rules";
 
 const WORDS = "neon,river,glass,ember,velvet,static,golden,midnight,echo,paper,wild,silver,ocean,lantern,orbit,honey,thunder,quiet,electric,coral".split(",");
 const ARTISTS = ["Lumen Fields", "The Night Ferries", "Kaia Moreno", "Solace Park", "Juniper & Co", "Atlas Hollow", "Mira Quell", "Dusk Arcade"];
@@ -427,7 +428,10 @@ function write(method: string, path: string, params: Record<string, unknown>, bo
   throw new Error(`[mock] unhandled ${method} ${path}`);
 }
 
-// --- Social profiles (Friends). window.__mockNoSocial = true: an account with no profile. ---
+// --- Social profiles (Friends). Refuses what Apple refuses (see social-rules.ts). ---
+// window.__mockNoSocial = true: an account with no profile.
+// window.__mockSocialSignAll = true: every include needs a signature (worst case).
+// window.__mockSocialSigned = true: requests count as signed, so follow requests load.
 type MockProfile = { id: string; name: string; handle: string; isPrivate?: boolean; listening: Resource[]; shared: Resource[] };
 const socialPeople: MockProfile[] = [
   { id: "sp.mia", name: "Mia Torres", handle: "miat", listening: [albums[3], albums[8], playlists[1]], shared: [catPlaylists[0]] },
@@ -471,10 +475,6 @@ function socialMock(method: string, path: string, params: Record<string, unknown
     return {};
   }
   const byId = (id: string) => socialPeople.find((p) => p.id === id);
-  // window.__mockSocialNoInclude = true: refuse the combined request (tests the piece-by-piece fallback).
-  if (path === "/v1/me/social/profile" && params.include && (window as unknown as { __mockSocialNoInclude?: boolean }).__mockSocialNoInclude) {
-    throw Object.assign(new Error("400"), { status: 400 });
-  }
   const lists: Record<string, Set<string>> = { "/v1/me/social/profile/followees": socialFollowing, "/v1/me/social/profile/followers": socialFollowers, "/v1/me/social/profile/pending-followers": socialPending };
   if (lists[path]) return { data: [...lists[path]].map((id) => personRes(byId(id)!, false, stateOf(id))) };
   if (path === "/v1/me/social/profile") {
@@ -484,13 +484,6 @@ function socialMock(method: string, path: string, params: Record<string, unknown
           id: socialMe.id,
           type: "social-profiles",
           attributes: { name: socialMe.name, handle: socialMe.handle, followState: "self" } as never,
-          relationships: {
-            followees: { data: [...socialFollowing].map((id) => personRes(byId(id)!, false, "following")) },
-            followers: { data: [...socialFollowers].map((id) => personRes(byId(id)!, false, stateOf(id))) },
-            "pending-followers": { data: [...socialPending].map((id) => personRes(byId(id)!, false, stateOf(id))) },
-            "listening-to": { data: [albums[1]] },
-            "shared-playlists": { data: [] },
-          },
         },
       ],
     };
@@ -520,6 +513,12 @@ async function music(path: string, params: Record<string, unknown> = {}, options
     const status = failing[1];
     const errors = [{ status: String(status), code: `${status}00`, title: status === 403 ? "Forbidden" : status === 404 ? "Resource Not Found" : "Error" }];
     return delay({ url: `https://amp-api.music.apple.com${path}`, status, statusText: "", errors, data: { errors } } as unknown as { data: ApiPage });
+  }
+  const mockFlags = window as unknown as { __mockSocialSigned?: boolean; __mockSocialSignAll?: boolean };
+  const refusal = method === "GET" && /^\/v1\/(me\/)?social\//.test(path) && !mockFlags.__mockSocialSigned ? socialRefusal(path, params, { signAll: mockFlags.__mockSocialSignAll }) : null;
+  if (refusal) {
+    const errors = [{ ...refusal, status: String(refusal.status) }];
+    return delay({ url: `https://amp-api.music.apple.com${path}`, status: refusal.status, statusText: "", errors, data: { errors } } as unknown as { data: ApiPage });
   }
   const social = socialMock(method, path, params, options?.fetchOptions?.body ? JSON.parse(options.fetchOptions.body) : undefined);
   if (social) return delay({ data: social });

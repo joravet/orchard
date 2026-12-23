@@ -2869,6 +2869,13 @@ a {
 .friends-note p {
   margin-bottom: 14px;
 }
+.friends-gaps {
+  max-width: 64ch;
+  margin: 0 0 24px;
+}
+.friends-gaps p + p {
+  margin-top: 6px;
+}
 .friend-hero {
   display: flex;
   align-items: center;
