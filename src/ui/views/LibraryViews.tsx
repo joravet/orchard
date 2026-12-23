@@ -2,16 +2,12 @@ import { useCallback, useContext, useEffect, useRef, useState } from "react";
 import {
   allLibrarySongs,
   libraryAlbumsPage,
-  libraryArtistsPage,
   libraryPlaylists,
   librarySongsPage,
 } from "../musickit/library";
 import type { Resource } from "../musickit/types";
 import { ScrollContext, useAsync, usePaged } from "../lib/hooks";
 import { notify, playTracks, shufflePlay } from "../state/player";
-import { navigate } from "../state/router";
-import { Marquee } from "../components/Marquee";
-import { Artwork } from "../components/Artwork";
 import { CardGrid } from "../components/MediaCard";
 import { TrackList } from "../components/TrackList";
 import { Play, Shuffle } from "../components/icons";
@@ -88,28 +84,6 @@ export function LibraryAlbumsView() {
         Albums <span className="count">{total ?? items.length}</span>
       </PageTitle>
       <CardGrid items={items} />
-      {hasMore && <LoadMoreSentinel onVisible={loadMore} />}
-    </div>
-  );
-}
-
-// --- Artists ---------------------------------------------------------------------------
-
-export function LibraryArtistsView() {
-  const { items, hasMore, error, loadMore } = usePaged(libraryArtistsPage);
-  if (error && !items.length) return <ErrorState error={error} />;
-  if (!items.length && hasMore) return <Loading />;
-  return (
-    <div className="page pad">
-      <PageTitle>Artists</PageTitle>
-      <div className="artist-list">
-        {items.map((artist) => (
-          <button key={artist.id} className="artist-row" onClick={() => navigate({ name: "artist", id: artist.id })}>
-            <Artwork template={artist.attributes?.artwork?.url} size={40} seed={artist.attributes?.name} round />
-            <Marquee>{artist.attributes?.name}</Marquee>
-          </button>
-        ))}
-      </div>
       {hasMore && <LoadMoreSentinel onVisible={loadMore} />}
     </div>
   );

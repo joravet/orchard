@@ -75,6 +75,31 @@ export function voteArtist(key: string, songArtists: { id: string; name?: string
   return best;
 }
 
+/** "The Night Ferries" sorts under N. */
+const sortName = (name: string) => name.replace(/^the\s+(?=\S)/i, "").trim();
+
+/** The A–Z heading an artist belongs under; "#" for digits, symbols and other scripts. */
+export function artistLetter(name: string): string {
+  const c = sortName(name).normalize("NFKD")[0]?.toUpperCase() ?? "";
+  return /[A-Z]/.test(c) ? c : "#";
+}
+
+const byName = new Intl.Collator(undefined, { sensitivity: "base", numeric: true });
+
+/** Artists sorted by name under their letters, "#" last. */
+export function groupByLetter(artists: Resource[]): { letter: string; items: Resource[] }[] {
+  const groups = new Map<string, { name: string; a: Resource }[]>();
+  for (const a of artists) {
+    const name = a.attributes?.name ?? "";
+    const letter = artistLetter(name);
+    if (!groups.has(letter)) groups.set(letter, []);
+    groups.get(letter)!.push({ name: sortName(name), a });
+  }
+  return [...groups]
+    .sort(([x], [y]) => (x === "#" ? 1 : y === "#" ? -1 : x < y ? -1 : 1))
+    .map(([letter, list]) => ({ letter, items: list.sort((x, y) => byName.compare(x.name, y.name)).map((x) => x.a) }));
+}
+
 /** From name-search hits, the artist whose name matches - exact spelling (case) first. */
 export function pickSearchHit(name: string, hits: { id: string; name?: string }[]): string | null {
   const key = artistKey(name);

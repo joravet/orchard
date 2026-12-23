@@ -41,8 +41,16 @@ export function libraryAlbumsPage(offset: number) {
   return fetchPage("/v1/me/library/albums", offset);
 }
 
-export function libraryArtistsPage(offset: number) {
-  return fetchPage("/v1/me/library/artists", offset);
+/** Every library artist, with the Apple Music artist each is matched to (that's where the picture is). */
+export function libraryArtists(onProgress?: (soFar: Resource[]) => void): Promise<Resource[]> {
+  return fetchAllFast((path, params) => api(path, params), "/v1/me/library/artists", { include: "catalog" }, { onProgress, concurrency: 4 });
+}
+
+/** Catalog artists by id, 25 per request (Apple's limit); a refused batch is skipped. */
+export async function catalogArtists(ids: string[]): Promise<Resource[]> {
+  const batches = Array.from({ length: Math.ceil(ids.length / 25) }, (_, i) => ids.slice(i * 25, (i + 1) * 25));
+  const pages = await Promise.all(batches.map((b) => api(`/v1/catalog/${storefront()}/artists`, { ids: b.join(",") }, { background: true }).catch(() => ({ data: [] as Resource[] }))));
+  return pages.flatMap((p) => p.data ?? []);
 }
 
 // --- Collections --------------------------------------------------------------

@@ -44,6 +44,7 @@ Open it with the queue button (top right).
 - **"N items" pill:** click it once (it turns into a trash can), then click again to clear Up Next.
 - **History:** the badge next to Now Playing shows previously played songs.
 - **Up Next rows:** hover a row for play (artwork), remove (red ⊖) and **…** (the song menu). Right-click or double-click works too.
+- **Reorder:** drag a song in Up Next to a new spot (Esc cancels).
 - **Footer:** shows time left in the queue and when it ends.
 
 MusicKit has no public "remove from queue" API, so `removeFromQueue` tries MusicKit's own methods first. If they fail, it rebuilds the queue around the current song.
@@ -58,7 +59,7 @@ MusicKit has no public "remove from queue" API, so `removeFromQueue` tries Music
 
 ## Listen List, Discover, Last.fm
 
-- **Listen List** (sidebar): artists you want to check out, without following them in Apple Music. Add from the search box, the *Listen List* button on any artist page, or **Import…** a spreadsheet (CSV/TSV or a pasted column; "Artist", "Listened/Done" and "Notes" columns are recognized). Each artist is matched to Apple Music for artwork and a one-click *Play top songs*. **Feeling lucky** spins a slot-machine reel and stops on an artist drawn at random from your whole "To listen" list (the names flying past are just a random handful for show). Export back to CSV any time.
+- **Listen List** (sidebar): artists you want to check out, without following them in Apple Music. Add from the search box or the *Listen List* button on any artist page. Each artist is matched to Apple Music for artwork and a one-click *Play top songs*. **Feeling lucky** spins a slot-machine reel and stops on an artist drawn at random from your whole "To listen" list (the names flying past are just a random handful for show).
 - **Discover** (New page): artists you don't have yet, scored by how many of your most-played artists point to them, using Apple Music's similar artists, plus Last.fm's similarity scores when a Last.fm API key is set. Refreshes weekly; "×" hides an artist for good, "+ Listen List" saves it.
 - **Last.fm** (Settings → Last.fm): scrobbling for Apple Music and local files ("now playing", scrobble at half the song or 4 minutes, offline queue), optional love sync. You create a free API key; the secret is stored and used only in the main process (`src/main/lastfm.ts`).
 - **Headphone correction** (Settings → Equalizer): AutoEQ profiles for thousands of headphones (or paste any EqualizerAPO `ParametricEQ.txt`), applied as up to 10 parametric filters before your EQ.

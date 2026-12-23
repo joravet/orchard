@@ -35,6 +35,14 @@ export function shuffleKeepFirst<T>(items: T[], first?: T, random: () => number 
   return first === undefined ? rest : [first, ...rest];
 }
 
+/** A copy of the list with one item moved: `to` is the gap it lands in, counted before it's taken out. */
+export function moveItem<T>(list: readonly T[], from: number, to: number): T[] {
+  const out = [...list];
+  const [x] = out.splice(from, 1);
+  out.splice(to > from ? to - 1 : to, 0, x);
+  return out;
+}
+
 /** The id MusicKit should receive for a song: library id if in library, else catalog id. */
 export function songId(track: Resource): string {
   return track.attributes?.playParams?.id ?? track.id;

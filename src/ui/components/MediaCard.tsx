@@ -234,7 +234,7 @@ export function ShelfSkeleton({ count = 7 }: { count?: number }) {
 
 // ---------------------------------------------------------------------------
 
-function openItemMenu(e: React.MouseEvent | MouseEvent, item: Resource) {
+export function openItemMenu(e: React.MouseEvent | MouseEvent, item: Resource) {
   if (isSong(item)) return openTrackMenu(e, item);
   const route = routeFor(item);
   const collection = item.type.includes("album") || item.type.includes("playlist");

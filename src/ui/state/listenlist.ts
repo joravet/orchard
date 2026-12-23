@@ -4,7 +4,6 @@
  */
 import { api, storefront } from "../musickit/bridge";
 import { artistKey, pickSearchHit } from "../lib/artists";
-import { parseArtistList, toCsv } from "../lib/listparse";
 import { notify } from "./player";
 import { createStore, loadSetting, saveSetting } from "./store";
 
@@ -63,30 +62,6 @@ export function updateListItem(key: string, patch: Partial<ListArtist>): void {
       x.key === key ? { ...x, ...patch, ...(patch.status === "done" && x.status !== "done" ? { doneAt: Date.now() } : {}) } : x
     )
   );
-}
-
-/** Import from a spreadsheet (CSV/TSV) or a plain list of names. */
-export function importList(text: string): { added: number; skipped: number } {
-  const rows = parseArtistList(text);
-  let added = 0;
-  const items = [...listStore.get().items];
-  const have = new Set(items.map((x) => x.key));
-  const now = Date.now();
-  rows.forEach((r, i) => {
-    const key = artistKey(r.name);
-    if (!key || have.has(key)) return;
-    have.add(key);
-    // Keep the spreadsheet's order (first row = newest).
-    items.push({ key, name: r.name, note: r.note, status: r.done ? "done" : "todo", addedAt: now - i, source: "import", ...(r.done ? { doneAt: now } : {}) });
-    added++;
-  });
-  save(items);
-  void resolveMissing();
-  return { added, skipped: rows.length - added };
-}
-
-export function exportList(): string {
-  return toCsv(listStore.get().items);
 }
 
 /** Match names to Apple Music artists (artwork, genre, links), a few at a time. */

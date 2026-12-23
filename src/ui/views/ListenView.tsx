@@ -5,9 +5,9 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { getCatalogArtist, suggestions } from "../musickit/catalog";
 import { api, storefront } from "../musickit/bridge";
 import type { Resource } from "../musickit/types";
-import { buildReel } from "../lib/listparse";
+import { buildReel } from "../lib/reel";
 import { artistKey } from "../lib/artists";
-import { addToList, exportList, importList, listStore, removeFromList, resolveMissing, updateListItem, type ListArtist, type ListStatus } from "../state/listenlist";
+import { addToList, listStore, removeFromList, resolveMissing, updateListItem, type ListArtist, type ListStatus } from "../state/listenlist";
 import { notify, playTracks } from "../state/player";
 import { navigate } from "../state/router";
 import { useStore } from "../state/store";
@@ -48,13 +48,6 @@ export function ListenView() {
           <WheelGlyph /> Feeling lucky
         </button>
         <AddArtist />
-        <span style={{ flex: 1 }} />
-        <button className="btn small-btn" onClick={openImport}>
-          Import…
-        </button>
-        <button className="btn small-btn" disabled={!items.length} onClick={downloadCsv}>
-          Export CSV
-        </button>
       </div>
 
       <div className="listen-filters">
@@ -74,13 +67,7 @@ export function ListenView() {
       {items.length === 0 ? (
         <div className="local-drop listen-empty">
           <h3>Start your list</h3>
-          <p className="muted">
-            Search for an artist above, use “Listen List” on any artist page, or import your spreadsheet (CSV or a plain list of names; an “Artist” column is
-            used if there is one, and “Listened/Done” and “Notes” columns too).
-          </p>
-          <button className="btn btn-primary" onClick={openImport}>
-            Import my spreadsheet
-          </button>
+          <p className="muted">Search for an artist above, or use “Listen List” on any artist page.</p>
         </div>
       ) : shown.length === 0 ? (
         <div className="empty">Nothing here{query ? ` matching “${query}”` : ""}.</div>
@@ -228,54 +215,6 @@ function AddArtist() {
       )}
     </div>
   );
-}
-
-function openImport(): void {
-  let text = "";
-  const doImport = (t: string) => {
-    const { added, skipped } = importList(t);
-    closeModal();
-    notify(`Imported ${added} artist${added === 1 ? "" : "s"}${skipped ? ` (${skipped} already on the list)` : ""}. Matching them to Apple Music…`, 5000);
-  };
-  openModal({
-    title: "Import your list",
-    body: (
-      <div className="modal-text import-body">
-        <p>
-          In your spreadsheet: <b>File → Download → CSV</b> (Google Sheets) or <b>Save As → CSV</b> (Excel), then pick the file. Or just copy the column and paste
-          it below.
-        </p>
-        <input
-          type="file"
-          accept=".csv,.tsv,.txt"
-          onChange={async (e) => {
-            const f = e.target.files?.[0];
-            if (f) doImport(await f.text());
-          }}
-        />
-        <textarea placeholder={"Artist\nAdo\nKenshi Yonezu\n…"} onChange={(e) => (text = e.target.value)} spellCheck={false} />
-      </div>
-    ),
-    footer: (
-      <>
-        <button className="btn" onClick={closeModal}>
-          Cancel
-        </button>
-        <button className="btn btn-primary" onClick={() => text.trim() && doImport(text)}>
-          Import pasted list
-        </button>
-      </>
-    ),
-  });
-}
-
-function downloadCsv(): void {
-  const blob = new Blob([exportList()], { type: "text/csv" });
-  const a = document.createElement("a");
-  a.href = URL.createObjectURL(blob);
-  a.download = "listen-list.csv";
-  a.click();
-  setTimeout(() => URL.revokeObjectURL(a.href), 5000);
 }
 
 // --- the slot machine -------------------------------------------------------------------

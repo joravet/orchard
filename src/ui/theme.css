@@ -1436,20 +1436,6 @@ a {
 .listen-empty {
   margin-top: 8px;
 }
-.import-body input[type="file"] {
-  margin: 4px 0 12px;
-}
-.import-body textarea {
-  width: 100%;
-  min-height: 140px;
-  padding: 10px;
-  border-radius: 10px;
-  border: 1px solid rgba(255, 255, 255, 0.1);
-  background: rgba(0, 0, 0, 0.25);
-  color: var(--text);
-  font: 12.5px/1.5 var(--font);
-  resize: vertical;
-}
 
 /* wheel */
 .wheel-wrap {

@@ -19,11 +19,11 @@ import { QueuePanel } from "./components/QueuePanel";
 import { Sidebar } from "./components/Sidebar";
 import { TopBar } from "./components/TopBar";
 import { ArtistView, ArtistViewPage } from "./views/ArtistView";
+import { LibraryArtistsView } from "./views/ArtistsView";
 import { CollectionView } from "./views/CollectionView";
 import { HomeView } from "./views/HomeView";
 import {
   LibraryAlbumsView,
-  LibraryArtistsView,
   LibraryPlaylistsView,
   LibrarySongsView,
 } from "./views/LibraryViews";

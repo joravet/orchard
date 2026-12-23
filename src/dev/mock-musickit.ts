@@ -88,7 +88,17 @@ const playlistTracks = new Map<string, Resource[]>(
     return [p.id, pool.slice(start, start + count)];
   })
 );
-const artists: Resource[] = ARTISTS.map((name, i) => ({ id: `r.ar${i}`, type: "library-artists", attributes: { name } }));
+// Mock artist pictures: a plain SVG with a head-and-shoulders shape.
+const portrait = (i: number) =>
+  `data:image/svg+xml,${encodeURIComponent(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100"><rect width="100" height="100" fill="hsl(${(i * 47) % 360} 35% 32%)"/><circle cx="50" cy="40" r="17" fill="hsl(${(i * 47) % 360} 30% 68%)"/><ellipse cx="50" cy="92" rx="33" ry="30" fill="hsl(${(i * 47 + 40) % 360} 30% 55%)"/></svg>`)}`;
+const EXTRA_ARTISTS = ["The Paper Lions", "Ångström", "88 Keys to Nowhere", "藤井 風", ...Array.from({ length: 640 }, () => title().replace(/ (.)/, (c) => c.toUpperCase()))];
+// Library artists carry no picture of their own (like Apple); include=catalog
+// adds the matched Apple Music artist. Every ninth has no match.
+const artists: Resource[] = [...ARTISTS, ...EXTRA_ARTISTS].map((name, i) => ({ id: `r.ar${i}`, type: "library-artists", attributes: { name } }));
+const withCatalogArtist = (a: Resource, i: number): Resource => ({
+  ...a,
+  relationships: { catalog: { data: i % 9 === 8 ? [] : [{ id: String(900 + i), type: "artists", attributes: { name: a.attributes?.name, artwork: { url: portrait(i) } } }] } },
+});
 const ratings = new Map<string, number>();
 
 function touch(pid: string) {
@@ -563,7 +573,7 @@ async function music(path: string, params: Record<string, unknown> = {}, options
     result = { data: [{ id: m[2], type: "ratings", attributes: { value: v } as never }] };
   } else if (path === "/v1/me/library/songs") result = page(allSongs, path, params);
   else if (path === "/v1/me/library/albums") result = page(albums, path, params);
-  else if (path === "/v1/me/library/artists") result = page(artists, path, params);
+  else if (path === "/v1/me/library/artists") result = page(params.include === "catalog" ? artists.map(withCatalogArtist) : artists, path, params);
   else if ((m = path.match(/^\/v1\/me\/library\/artists\/([^/]+)$/))) result = { data: artists.filter((a) => a.id === m![1]) };
   else if ((m = path.match(/^\/v1\/me\/library\/artists\/([^/]+)\/albums$/))) {
     const name = artists.find((a) => a.id === m![1])?.attributes?.name;
@@ -643,11 +653,18 @@ export function createMockMusicKit() {
       // Like MusicKit v3: remove(index) emits queueItemsDidChange per call.
       const q = {
         items,
+        // MusicKit's internal list (Orchard edits it in place). window.__mockNoInternalQueue
+        // hides it, to test the slower fallback that reloads the queue.
+        _queueItems: (window as unknown as { __mockNoInternalQueue?: boolean }).__mockNoInternalQueue ? undefined : items,
         position: -1,
-        length: items.length,
+        get length() {
+          return q.items.length;
+        },
+        set length(_n: number) {
+          /* follows the items */
+        },
         remove(i: number) {
           q.items.splice(i, 1);
-          q.length = q.items.length;
           emit("queueItemsDidChange");
         },
       };

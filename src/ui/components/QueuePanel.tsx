@@ -1,14 +1,15 @@
 /**
  * Cider-style queue: shuffle/repeat toolbar, an "N items" pill (double-click
  * clears Up Next), Now Playing with optional history, and Up Next rows with
- * hover controls (play, remove, … menu). Footer shows time left and end time.
+ * hover controls (play, remove, … menu) that drag to a new spot. Footer shows time left and end time.
  */
-import { memo, useEffect, useMemo, useRef, useState } from "react";
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { RepeatMode } from "../musickit/types";
 import {
   clearUpNext,
   cycleRepeat,
   jumpTo,
+  moveInQueue,
   playerStore,
   queueItemResource,
   removeFromQueue,
@@ -29,6 +30,7 @@ export function QueuePanel({ onClose }: { onClose: () => void }) {
   const { queue, position, shuffle, repeat } = useStoreSelector(playerStore, (s) => ({ queue: s.queue, position: s.position, shuffle: s.shuffle, repeat: s.repeat }));
   const [showHistory, setShowHistory] = useState(false);
   const currentRef = useRef<HTMLDivElement>(null);
+  const { listRef, rowsRef, drag, startDrag } = useQueueDrag();
 
   const pos = Math.max(-1, position);
   const history = pos > 0 ? queue.slice(0, pos) : [];
@@ -61,7 +63,7 @@ export function QueuePanel({ onClose }: { onClose: () => void }) {
         </button>
       </div>
 
-      <div className="queue-list">
+      <div className={`queue-list ${drag ? "dragging" : ""}`} ref={listRef}>
         <div className="queue-section-head">
           <h3>Now Playing</h3>
           {history.length > 0 && (
@@ -90,15 +92,103 @@ export function QueuePanel({ onClose }: { onClose: () => void }) {
           </span>
         </div>
         {upcoming.length === 0 && <div className="empty small">Nothing queued.</div>}
-        {withStableKeys(upcoming.slice(0, MAX_SHOWN)).map(({ entry, key }, i) => (
-          <QueueRow key={key} entry={entry} index={pos + 1 + i} kind="upcoming" />
-        ))}
+        <div className="queue-upnext" ref={rowsRef}>
+          {withStableKeys(upcoming.slice(0, MAX_SHOWN)).map(({ entry, key }, i) => (
+            <QueueRow key={key} entry={entry} index={pos + 1 + i} kind="upcoming" onDragStart={startDrag} dragging={drag?.id === entry.id && drag.from === pos + 1 + i} />
+          ))}
+          {drag && <div className="drop-line" style={{ top: drag.lineY - 1 }} />}
+        </div>
+        {drag && (
+          <div className="drag-ghost" style={{ position: "fixed", left: drag.x + 14, top: drag.y + 10 }}>
+            {drag.label}
+          </div>
+        )}
         {upcoming.length > MAX_SHOWN && <div className="muted small pad-s">+ {upcoming.length - MAX_SHOWN} more</div>}
       </div>
 
       <QueueFooter upcoming={upcoming} />
     </aside>
   );
+}
+
+type QueueDrag = { from: number; to: number; id: string; label: string; lineY: number; x: number; y: number };
+
+/** Drag an Up Next row to a new spot: a line shows where it lands, the list scrolls near its edges, Esc cancels. */
+function useQueueDrag() {
+  const listRef = useRef<HTMLDivElement>(null);
+  const rowsRef = useRef<HTMLDivElement>(null);
+  const [drag, setDrag] = useState<QueueDrag | null>(null);
+  const stop = useRef<(() => void) | null>(null);
+  useEffect(() => () => stop.current?.(), []); // the panel closed mid-drag
+
+  const startDrag = useCallback((from: number, entry: QueueEntry, e: React.PointerEvent) => {
+    if (e.button !== 0 || (e.target as HTMLElement).closest("button")) return;
+    const sx = e.clientX;
+    const sy = e.clientY;
+    let x = sx;
+    let y = sy;
+    let raf = 0;
+    let current: QueueDrag | null = null;
+
+    const update = () => {
+      const box = rowsRef.current;
+      const row = box?.querySelector<HTMLElement>(".queue-item");
+      if (!box || !row) return;
+      // Rows are all the same height; the panel only shows the first few hundred.
+      const count = box.querySelectorAll(".queue-item").length;
+      const slot = Math.max(0, Math.min(count, Math.round((y - box.getBoundingClientRect().top) / row.offsetHeight)));
+      const first = playerStore.get().position + 1;
+      current = { from, to: first + slot, id: entry.id, label: entry.title, lineY: slot * row.offsetHeight, x, y };
+      setDrag(current);
+    };
+    const autoScroll = () => {
+      const list = listRef.current;
+      if (list) {
+        const r = list.getBoundingClientRect();
+        const dy = y < r.top + 40 ? (y - r.top - 40) / 4 : y > r.bottom - 40 ? (y - r.bottom + 40) / 4 : 0;
+        const before = list.scrollTop;
+        if (dy) list.scrollTop += Math.max(-24, Math.min(24, dy));
+        if (list.scrollTop !== before) update();
+      }
+      raf = requestAnimationFrame(autoScroll);
+    };
+    const move = (ev: PointerEvent) => {
+      x = ev.clientX;
+      y = ev.clientY;
+      if (!current) {
+        if (Math.abs(y - sy) < 6 && Math.abs(x - sx) < 6) return;
+        raf = requestAnimationFrame(autoScroll);
+      }
+      update();
+    };
+    const end = () => {
+      window.removeEventListener("pointermove", move, true);
+      window.removeEventListener("pointerup", drop, true);
+      window.removeEventListener("pointercancel", end, true);
+      window.removeEventListener("keydown", key, true);
+      cancelAnimationFrame(raf);
+      stop.current = null;
+      setDrag(null);
+    };
+    const drop = () => {
+      const d = current;
+      end();
+      if (d) void moveInQueue(d.from, d.to, d.id).catch((err) => console.error("[orchard] queue move failed", err));
+    };
+    const key = (ev: KeyboardEvent) => {
+      if (ev.key !== "Escape" || !current) return;
+      ev.stopPropagation();
+      end();
+    };
+    stop.current?.();
+    stop.current = end;
+    window.addEventListener("pointermove", move, true);
+    window.addEventListener("pointerup", drop, true);
+    window.addEventListener("pointercancel", end, true);
+    window.addEventListener("keydown", key, true);
+  }, []);
+
+  return { listRef, rowsRef, drag, startDrag };
 }
 
 /** Keys that survive removals above a row (id + which copy of that song), so
@@ -152,7 +242,15 @@ function ClearPill({ count }: { count: number }) {
 /** Runs `fn` after the browser has painted, so instant feedback shows before heavy work. */
 const afterPaint = (fn: () => void) => requestAnimationFrame(() => setTimeout(fn, 0));
 
-const QueueRow = memo(function QueueRow({ entry, index, kind }: { entry: QueueEntry; index: number; kind: "history" | "current" | "upcoming" }) {
+type RowProps = {
+  entry: QueueEntry;
+  index: number;
+  kind: "history" | "current" | "upcoming";
+  onDragStart?: (index: number, entry: QueueEntry, e: React.PointerEvent) => void;
+  dragging?: boolean;
+};
+
+const QueueRow = memo(function QueueRow({ entry, index, kind, onDragStart, dragging }: RowProps) {
   const [removing, setRemoving] = useState(false);
   useEffect(() => setRemoving(false), [entry]); // a reused row now shows another song
   const localArt = useLocalArtFor(entry.title, entry.artist, 96);
@@ -162,7 +260,13 @@ const QueueRow = memo(function QueueRow({ entry, index, kind }: { entry: QueueEn
     if (track) openTrackMenu(e, track, { play: () => void jumpTo(index) });
   };
   return (
-    <div className={`queue-item ${kind === "current" ? "is-current" : ""} ${kind === "history" ? "is-history" : ""} ${removing ? "is-removing" : ""}`} onDoubleClick={() => void jumpTo(index)} onContextMenu={menu}>
+    <div
+      className={`queue-item ${kind === "current" ? "is-current" : ""} ${kind === "history" ? "is-history" : ""} ${removing ? "is-removing" : ""} ${dragging ? "is-dragging" : ""}`}
+      onDoubleClick={() => void jumpTo(index)}
+      onContextMenu={menu}
+      onPointerDown={onDragStart ? (e) => onDragStart(index, entry, e) : undefined}
+      onDragStart={(e) => e.preventDefault()}
+    >
       <div className="q-art">
         <Artwork template={entry.artwork} size={44} seed={entry.title} fallbackSrc={localArt} />
         {kind !== "current" && (

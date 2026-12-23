@@ -11,7 +11,7 @@
  */
 import { mk } from "../musickit/bridge";
 import { PlaybackState, RepeatMode, type MKMediaItem, type MusicKitInstance, type Resource } from "../musickit/types";
-import { artworkUrl, isPlayable, preparePlayable, shuffleKeepFirst, songId } from "../lib/queue";
+import { artworkUrl, isPlayable, moveItem, preparePlayable, shuffleKeepFirst, songId } from "../lib/queue";
 import { createStore, loadSetting, saveSetting } from "./store";
 import { cacheGet, cacheSet, slimTrack } from "../lib/cache";
 import { chooseWindow, findInQueue, matchesItem, planUpNext, sameWindow, type SaveWindow } from "../lib/playqueue";
@@ -621,19 +621,65 @@ async function removeQueueIndices(indices: number[], opts: { rebuild?: boolean; 
   if (opts.rebuild === false) return false;
   // Rebuild: same items minus the removed ones, resume the current song.
   log("rebuilding queue to remove items");
-  const keep = (m.queue?.items ?? [])
-    .map((_, i) => i)
-    .filter((i) => !drop.has(i))
-    .map((i) => queueItemResource(i))
-    .filter((r): r is Resource => !!r);
+  await rebuildQueue(before.map((_, i) => i).filter((i) => !drop.has(i)));
+  return true;
+}
+
+/** Reloads the queue as these current indexes, in this order, resuming the current song where it was. */
+async function rebuildQueue(order: number[]): Promise<void> {
+  const m = mk();
+  const pos = m.queue?.position ?? -1;
+  const list = order.map((i) => queueItemResource(i)).filter((r): r is Resource => !!r);
   const time = m.currentPlaybackTime;
   const wasPlaying = m.isPlaying;
-  if (await loadQueue(keep, Math.max(0, pos))) {
+  if (await loadQueue(list, Math.max(0, pos))) {
     if (time > 1) await m.seekToTime(time);
     if (!wasPlaying) await m.pause();
   }
   syncQueue(m);
-  return true;
+}
+
+/**
+ * Moves an Up Next song (drag in the queue panel). `to` is the gap it's
+ * dropped in, as a queue index before the move; `id` is the song that was
+ * picked up, so a queue that changed mid-drag is left alone.
+ */
+export async function moveInQueue(from: number, to: number, id: string): Promise<void> {
+  const m = isLocalMode() ? null : mk();
+  const items: { id: string }[] = m ? (m.queue?.items ?? []) : localQueue;
+  const pos = m ? (m.queue?.position ?? -1) : localPos;
+  // The current song may have moved on during the drag: never drop at or above it.
+  const gap = Math.min(items.length, Math.max(pos + 1, to));
+  if (from <= pos || items[from]?.id !== id || gap === from || gap === from + 1) return;
+  if (!m) {
+    localQueue = moveItem(localQueue, from, gap);
+    return syncLocalQueue();
+  }
+  // In place first (MusicKit's own item list), so playback isn't touched.
+  const before = items.map((x) => x.id);
+  const expected = moveItem(before, from, gap);
+  const q = m.queue as unknown as InternalQueue;
+  const setItems = (list: unknown[]) => {
+    q._queueItems!.length = 0;
+    for (const x of list) q._queueItems!.push(x);
+    q._reindex?.();
+  };
+  queueBatch = true;
+  try {
+    if (Array.isArray(q._queueItems) && q._queueItems.length === before.length) {
+      const original = [...q._queueItems];
+      setItems(moveItem(original, from, gap));
+      const now = m.queue?.items ?? [];
+      if (now.length === expected.length && now.every((x, i) => x.id === expected[i])) return syncQueue(m);
+      setItems(original);
+    }
+  } catch (err) {
+    log("internal queue move failed", err);
+  } finally {
+    queueBatch = false;
+  }
+  log("rebuilding queue to move a song");
+  await rebuildQueue(moveItem(before.map((_, i) => i), from, gap));
 }
 
 export async function removeFromQueue(index: number): Promise<void> {

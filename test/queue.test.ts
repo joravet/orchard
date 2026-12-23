@@ -4,6 +4,7 @@ import {
   artworkUrl,
   formatTime,
   formatTotal,
+  moveItem,
   preparePlayable,
   shuffleKeepFirst,
   splitNext,
@@ -54,4 +55,14 @@ test("time formatting", () => {
   assert.equal(formatTime(3725), "1:02:05");
   assert.equal(formatTotal(90 * 60000), "1 hr 30 min");
   assert.equal(formatTotal(12 * 60000), "12 min");
+});
+
+test("moveItem: `to` is the gap before the move", () => {
+  const list = ["a", "b", "c", "d"];
+  assert.deepEqual(moveItem(list, 0, 3), ["b", "c", "a", "d"]);
+  assert.deepEqual(moveItem(list, 3, 0), ["d", "a", "b", "c"]);
+  assert.deepEqual(moveItem(list, 1, 4), ["a", "c", "d", "b"]);
+  assert.deepEqual(moveItem(list, 1, 1), list);
+  assert.deepEqual(moveItem(list, 1, 2), list);
+  assert.deepEqual(list, ["a", "b", "c", "d"]); // the original is left alone
 });

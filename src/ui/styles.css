@@ -774,28 +774,89 @@ h3 {
   }
 }
 
-/* ---------- library artist list ---------- */
-.artist-list {
-  display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(260px, 1fr));
-  gap: 4px 16px;
+/* ---------- library artists (A-Z) ---------- */
+.artists-body {
+  display: flex;
+  gap: 14px;
 }
-.artist-row {
+.artists-groups {
+  flex: 1;
+  min-width: 0;
+}
+.artists-letter {
   display: flex;
   align-items: center;
-  gap: 12px;
-  padding: 8px 10px;
-  border-radius: 8px;
-  text-align: left;
-  font-weight: 500;
+  height: 44px;
+  font-size: 20px;
+  font-weight: 700;
+  letter-spacing: -0.02em;
 }
-.artist-row .art {
-  width: 40px;
-  height: 40px;
+.artists-grid {
+  display: grid;
+  column-gap: 18px;
+  align-content: start;
+}
+.artist-card {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+  overflow: hidden;
+  padding-top: 4px;
+  border-radius: 14px;
+  text-align: center;
+}
+.artist-card .art {
+  width: calc(100% - 8px);
+  height: auto;
+  aspect-ratio: 1;
   flex: none;
+  transition: filter 0.15s;
 }
-.artist-row:hover {
+.artist-card:hover .art {
+  filter: brightness(0.82);
+}
+.artist-card-name {
+  max-width: 100%;
+  padding: 0 4px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 13px;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+}
+.artists-rail {
+  position: sticky;
+  top: 60px;
+  align-self: flex-start;
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  width: 24px;
+  height: min(594px, calc(100vh - 290px));
+}
+.artists-rail button {
+  flex: 1;
+  min-height: 0;
+  display: grid;
+  place-items: center;
+  border-radius: 6px;
+  font-size: 11px;
+  line-height: 1;
+  font-weight: 600;
+  color: var(--text-2);
+}
+.artists-rail button:hover:not(:disabled) {
+  color: var(--text);
   background: var(--hover);
+}
+.artists-rail button:disabled {
+  opacity: 0.3;
+}
+.artists-note {
+  margin: -8px 0 14px;
 }
 
 /* ---------- player bar (floating, Cider-style) ---------- */
@@ -1243,6 +1304,24 @@ h3 {
 .queue-item:hover .q-remove,
 .queue-item:hover .q-more {
   opacity: 1;
+}
+.queue-upnext {
+  position: relative;
+}
+.queue-list.dragging,
+.queue-list.dragging * {
+  cursor: grabbing !important;
+}
+.queue-list.dragging .queue-item:hover:not(.is-current) {
+  background: none;
+}
+.queue-list.dragging .q-play,
+.queue-list.dragging .q-remove,
+.queue-list.dragging .q-more {
+  opacity: 0;
+}
+.queue-item.is-dragging {
+  opacity: 0.35;
 }
 .queue-item.is-current .t-name {
   color: var(--accent);

@@ -89,3 +89,18 @@ test("pickSearchHit prefers the exact spelling", () => {
   assert.equal(pickSearchHit("Lisa", hits), "lisa-kr");
   assert.equal(pickSearchHit("Nope", hits), null);
 });
+
+test("groupByLetter: ignores The and accents, # last", async () => {
+  const { groupByLetter } = await import("../src/ui/lib/artists.ts");
+  const names = ["88 Keys", "The Night Ferries", "Ångström", "The The", "藤井 風", "ado", "Theo", "Nao"];
+  const groups = groupByLetter(names.map((name, i) => ({ id: String(i), type: "library-artists", attributes: { name } })));
+  assert.deepEqual(
+    groups.map((g) => [g.letter, g.items.map((a) => a.attributes?.name)]),
+    [
+      ["A", ["ado", "Ångström"]],
+      ["N", ["Nao", "The Night Ferries"]],
+      ["T", ["The The", "Theo"]],
+      ["#", ["88 Keys", "藤井 風"]],
+    ]
+  );
+});
