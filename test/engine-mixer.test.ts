@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { blendLoudness, flatRamp, introStart, levelAt, loadAttempts, nextRamp, normDb, pickDuration, pickTime, safeText } from "../src/ui/engine/levels.ts";
+import { airCurve, bassCurve, blendLoudness, flatRamp, introStart, levelAt, loadAttempts, nextRamp, normDb, pickDuration, pickTime, safeText } from "../src/ui/engine/levels.ts";
 
 const near = (a: number, b: number, tol = 0.01) => assert.ok(Math.abs(a - b) <= tol, `${a} != ${b}`);
 
@@ -79,4 +79,27 @@ test("only a silence worth skipping is skipped", () => {
   assert.equal(introStart(0.4), 0);
   assert.equal(introStart(0.95), 0);
   near(introStart(2.5), 2.2);
+});
+
+test("the old song is nearly gone well before its fade ends", () => {
+  const down = nextRamp(flatRamp(1), "smooth", 0, 6, 0, true);
+  const db = (t: number) => 20 * Math.log10(levelAt(down, t));
+  near(db(3), -3, 0.1);
+  assert.ok(db(5.4) < -25, `${db(5.4)}`);
+  assert.ok(db(5.7) < -35, `${db(5.7)}`);
+});
+
+test("the bass changes hands once, and is never doubled or missing", () => {
+  const out = bassCurve(true), into = bassCurve(false);
+  assert.equal(out[0], 0);
+  assert.equal(into[0], -26);
+  near(out[127], -26);
+  near(into[127], 0);
+  for (let i = 0; i < 128; i++) near(10 ** (out[i] / 10) + 10 ** (into[i] / 10), 1, 0.01);
+});
+
+test("the old song keeps its highs for the first half", () => {
+  const air = airCurve();
+  assert.equal(air[60], 20_000);
+  near(air[127], 2500, 1);
 });

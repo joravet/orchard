@@ -283,8 +283,7 @@ export function setContext(context: PlayContext): void {
   playerStore.set({ context });
   saveSetting("lastContext", context);
   // "song" plays use the "Everything else" fade setting.
-  // Local files fade like "Library songs".
-  setPlayContext(context === "song" ? "other" : context === "local" && filesOnEngine() ? "library" : context);
+  setPlayContext(context === "song" ? "other" : context);
 }
 
 export async function playTracks(

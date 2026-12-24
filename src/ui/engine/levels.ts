@@ -23,15 +23,41 @@ export function levelAt(r: Ramp, t: number): number {
 /**
  * Half of a crossfade. Two different songs add up by power, not by level: with
  * the plain S-curve both are at half in the middle, which sounds 3 dB quieter.
- * This S-curve keeps the sum steady (equal-power already does; "linear" is
- * left as the straight line it says it is).
+ * This keeps the sum steady (equal-power already does; "linear" is left as the
+ * straight line it says it is), and lets the old song go gently: it's far down
+ * (-27 dB) with a tenth of the fade to go, so its end can't be heard. (The
+ * square root of the S-curve is as steady, but still at -15 dB there and then
+ * drops away, which sounded like the song was cut off.)
  */
 export function mixCurve(kind: FadeCurve, from: number, to: number, n = 128): Float32Array {
   if (kind !== "smooth") return fadeCurve(kind, from, to, n);
   return Float32Array.from({ length: n }, (_, i) => {
     const x = i / (n - 1);
-    const p = x * x * (3 - 2 * x);
-    return Math.sqrt(from * from + (to * to - from * from) * p);
+    const angle = (x * x * (3 - 2 * x) * Math.PI) / 2;
+    return Math.hypot(from * Math.cos(angle), to * Math.sin(angle));
+  });
+}
+
+/** Where the bass goes from the old song to the new one, as parts of the crossfade. */
+const BASS_SWAP = [0.35, 0.6] as const;
+const BASS_CUT = -26; // dB
+/**
+ * DJ-style: only one song has the bass at a time (two bass lines at once are
+ * what makes a blend sound muddy). dB of a low shelf over the crossfade.
+ */
+export function bassCurve(leaving: boolean, n = 128): Float32Array {
+  return Float32Array.from({ length: n }, (_, i) => {
+    const x = Math.min(1, Math.max(0, (i / (n - 1) - BASS_SWAP[0]) / (BASS_SWAP[1] - BASS_SWAP[0])));
+    const angle = (x * x * (3 - 2 * x) * Math.PI) / 2;
+    return Math.max(BASS_CUT, 20 * Math.log10(Math.max(1e-3, leaving ? Math.cos(angle) : Math.sin(angle))));
+  });
+}
+
+/** DJ-style: the old song also thins out from the top as it goes (cutoff of a low-pass, Hz). */
+export function airCurve(n = 128): Float32Array {
+  return Float32Array.from({ length: n }, (_, i) => {
+    const x = Math.max(0, (i / (n - 1) - 0.5) / 0.5);
+    return 20_000 * (2500 / 20_000) ** (x * x * (3 - 2 * x));
   });
 }
 

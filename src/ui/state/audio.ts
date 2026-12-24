@@ -29,7 +29,7 @@ import { knownMediaElements, mediaElementListeners, outputStore } from "./output
 import { appleDeck, deckIds, fileDeck, onDeckElement, type Deck, type DeckSource } from "./deck";
 import { ALIGN_TOLERANCE, COARSE_LIMIT, MEASURE_RANGE, PREP_SECONDS, SWAP_SECONDS, canStartPrepare, measureLag, nextLead, speedCorrection, tailFadeSeconds } from "../lib/crossfade";
 import { cacheGet, cacheSet } from "../lib/cache";
-import { blendLoudness, flatRamp, levelAt, nextRamp, normDb, type Ramp } from "../engine/levels";
+import { airCurve, bassCurve, blendLoudness, flatRamp, levelAt, nextRamp, normDb, type Ramp } from "../engine/levels";
 import type { SlotId } from "../engine/types";
 import { createStore, loadSetting, saveSetting } from "./store";
 
@@ -50,6 +50,8 @@ export type AudioSettings = {
   trimSilence: boolean;
   /** Overlap the songs (a second player plays the old song's ending while the next one starts). Off = fade out, then fade in. */
   overlap: boolean;
+  /** Overlapping songs swap their bass and the old one thins out, instead of only fading. */
+  djMix: boolean;
   /** Headphone crossfeed (0 = off, 1 = strong). */
   crossfeed: number;
   /** Headphone correction (AutoEQ parametric profile). */
@@ -77,6 +79,7 @@ const DEFAULTS: AudioSettings = {
   fadeCurve: "smooth",
   trimSilence: true,
   overlap: true,
+  djMix: true,
   crossfeed: 0,
   correctionOn: false,
   correction: null,
@@ -1273,6 +1276,9 @@ export function fadeBack(ms = 220): void {
 type Slot = {
   input: GainNode;
   norm: GainNode;
+  /** DJ-style transitions; flat the rest of the time. */
+  bass: BiquadFilterNode;
+  air: BiquadFilterNode;
   fade: GainNode;
   meters: AnalyserNode[];
   elements: Set<HTMLMediaElement>;
@@ -1296,14 +1302,25 @@ let engineDriven = false;
 /** Elements of the player frames (the page's media hooks don't see them). */
 const slotElements = new Set<HTMLMediaElement>();
 
+const AIR_OPEN = 20_000;
+
 function buildSlot(g: Graph): Slot {
   const { ctx } = g;
   const input = ctx.createGain();
   const norm = ctx.createGain();
   const fade = ctx.createGain();
   fade.gain.value = 0; // silent until the Conductor fades it up
+  const bass = ctx.createBiquadFilter();
+  bass.type = "lowshelf";
+  bass.frequency.value = 180;
+  bass.gain.value = 0;
+  const air = ctx.createBiquadFilter();
+  air.type = "lowpass";
+  air.Q.value = -3; // (dB) no bump at the cutoff
+  air.frequency.value = AIR_OPEN;
   input.connect(norm);
-  norm.connect(fade);
+  norm.connect(bass); // (the low-pass joins in only while a song is leaving)
+  bass.connect(fade);
   fade.connect(g.corrGain);
   // K-weighting, as for the main meters.
   const hp = ctx.createBiquadFilter();
@@ -1322,7 +1339,7 @@ function buildSlot(g: Graph): Slot {
   shelf.connect(split);
   split.connect(meters[0], 0);
   split.connect(meters[1], 1);
-  return { input, norm, fade, meters, elements: new Set(), solo: null, ramp: flatRamp(0), song: null, loudness: null, prior: undefined, blocks: [], subBlocks: [], recent: [] };
+  return { input, norm, bass, air, fade, meters, elements: new Set(), solo: null, ramp: flatRamp(0), song: null, loudness: null, prior: undefined, blocks: [], subBlocks: [], recent: [] };
 }
 
 /** The players' nodes, or null when Orchard Audio is off or can't run. */
@@ -1395,6 +1412,40 @@ function applySlotNorm(slot: Slot, tau: number): void {
   }
 }
 
+/** Is the low-pass in the path? (Even wide open it isn't quite neutral, so it's taken out when it's not needed.) */
+function routeAir(slot: Slot, on: boolean): void {
+  slot.bass.disconnect();
+  slot.air.disconnect();
+  if (on) slot.bass.connect(slot.air).connect(slot.fade);
+  else slot.bass.connect(slot.fade);
+}
+
+/** The tone side of a crossfade, along with its fade. Any other fade to a level puts the tone back. */
+function slotTone(slot: Slot, to: number, seconds: number, mix: boolean, t: number): void {
+  const { bass, air } = slot;
+  const dj = mix && seconds >= 2 && audioStore.get().settings.djMix;
+  if (!dj && to <= 0 && seconds > 0) return; // cut short while leaving: carry on as it sounds now, just go sooner
+  const gain = bass.gain.value;
+  bass.gain.cancelScheduledValues(0);
+  air.frequency.cancelScheduledValues(0);
+  if (dj) {
+    routeAir(slot, to <= 0);
+    try {
+      bass.gain.setValueCurveAtTime(bassCurve(to <= 0), t, seconds);
+      if (to <= 0) air.frequency.setValueCurveAtTime(airCurve(), t, seconds);
+      return;
+    } catch {
+      bass.gain.cancelScheduledValues(0);
+    }
+  }
+  routeAir(slot, false);
+  air.frequency.setValueAtTime(AIR_OPEN, t);
+  if (Math.abs(gain) < 0.01 || seconds <= 0 || slotSilent(slot, t)) return void bass.gain.setValueAtTime(0, t);
+  bass.gain.setValueAtTime(gain, t);
+  bass.gain.linearRampToValueAtTime(0, t + Math.max(0.1, seconds));
+}
+const slotSilent = (slot: Slot, t: number) => levelAt(slot.ramp, t) <= 0;
+
 export function slotFade(id: SlotId, to: number, seconds: number, mix = false): void {
   if (!graph || !slots) return;
   const slot = slots[id];
@@ -1403,6 +1454,7 @@ export function slotFade(id: SlotId, to: number, seconds: number, mix = false): 
   // An unmeasured song about to be heard takes the gain carried over as of now.
   if (to > 0 && slot.loudness === null && levelAt(slot.ramp, t) <= 0) applySlotNorm(slot, 0);
   const ramp = nextRamp(slot.ramp, audioStore.get().settings.fadeCurve, to, seconds, t, mix);
+  slotTone(slot, to, seconds, mix, t);
   slot.ramp = ramp;
   const gain = slot.fade.gain;
   // Everything goes: a new curve may not overlap an old one. We know where we are, so nothing jumps.

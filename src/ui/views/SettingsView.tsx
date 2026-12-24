@@ -251,7 +251,7 @@ function AudioSection() {
         title="Mixing"
         note={
           s.overlap
-            ? "Apple's web player plays one song at a time, so for each crossfade Orchard starts a second, hidden player a few seconds early. It lines up with your song, takes over its ending and fades it out while the next song fades in. Both go through Orchard Audio (EQ, normalization, output device). If it can't line up in time, the song fades out, then the next fades in."
+            ? "Orchard plays songs with two players that take turns: while one plays, the other gets the next song ready, so the two can overlap. Both go through Orchard Audio (EQ, normalization, output device). Radio stations still use Apple's single player."
             : "The song fades out, the next one starts the instant it ends (no gap, and silent endings are skipped), and fades in."
         }
       >
@@ -279,6 +279,9 @@ function AudioSection() {
         </Row>
         <Row title="Overlap songs" desc="The next song starts while the last one fades out, like Apple Music and Cider. Off: fade out, then fade in." disabled={needsEngine || !s.fade}>
           <Switch on={s.overlap} disabled={needsEngine || !s.fade} onChange={(overlap) => set({ overlap })} label="Overlap songs" />
+        </Row>
+        <Row title="DJ-style transitions" desc="While two songs overlap, only one has the bass, and the old song thins out as it leaves. Cleaner than two full songs at once. For crossfades of 2s or longer." disabled={needsEngine || !s.fade || !s.overlap}>
+          <Switch on={s.djMix} disabled={needsEngine || !s.fade || !s.overlap} onChange={(djMix) => set({ djMix })} label="DJ-style transitions" />
         </Row>
         {s.fade > 0 && <FadeStatusRow settings={s} engineOff={needsEngine} />}
         <Row title="Fade curve" desc={s.fadeCurve === "smooth" ? "Gentle start and finish (S-curve)." : s.fadeCurve === "equal-power" ? "Keeps the level feeling steady for longer, then drops." : "Straight line."} disabled={needsEngine || !s.fade}>
