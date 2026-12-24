@@ -239,7 +239,7 @@ function createMainWindow(): BrowserWindow {
     minWidth: 940,
     minHeight: 620,
     show: false,
-    title: "Orchard",
+    title: "Orchard Engine",
     icon: assetPath(process.platform === "win32" ? "icon.ico" : "icon.png"),
     backgroundColor: BG_COLOR,
     titleBarStyle: "hidden",
@@ -266,7 +266,7 @@ function createMainWindow(): BrowserWindow {
       appIconPath: assetPath("icon.ico"),
       appIconIndex: 0,
       relaunchCommand: relaunch,
-      relaunchDisplayName: "Orchard",
+      relaunchDisplayName: "Orchard Engine",
     });
   }
 
@@ -672,7 +672,11 @@ app.commandLine.appendSwitch("autoplay-policy", "no-user-gesture-required");
 app.commandLine.appendSwitch("disable-quic");
 app.userAgentFallback = chromeUserAgent();
 registerLocalScheme();
-const APP_ID = "dev.orchard.music";
+// The engine branch runs beside the everyday Orchard: its own data folder,
+// sign-in, single-instance lock and taskbar identity.
+// (Change these back before merging into main.)
+const APP_ID = "dev.orchard.engine";
+app.setPath("userData", path.join(app.getPath("appData"), "Orchard Engine"));
 if (process.platform === "win32") app.setAppUserModelId(APP_ID);
 
 if (!app.requestSingleInstanceLock()) {

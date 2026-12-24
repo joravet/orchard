@@ -15,8 +15,11 @@ import { artworkUrl, isPlayable, moveItem, preparePlayable, shuffleKeepFirst, so
 import { createStore, loadSetting, saveSetting } from "./store";
 import { cacheGet, cacheSet, slimTrack } from "../lib/cache";
 import { chooseWindow, findInQueue, matchesItem, planUpNext, sameWindow, type SaveWindow } from "../lib/playqueue";
-import { applePlaybackTime, applyVolume, enginePeak, engineRoutes, ensureAudible, fadeBack, fadeOutQuick, onTime, onTrackChange, setPlayContext, setTransport, transitionHooks, type Transport } from "./audio";
+import { applePlaybackTime, applyVolume, enginePeak, engineRoutes, ensureAudible, fadeBack, fadeOutQuick, noteEngineMix, onTime, onTrackChange, setEngineDriven, setPlayContext, setTransport, transitionHooks, type Transport } from "./audio";
 import { localFileUrl, localArtUrl } from "../native";
+import { safeText } from "../engine/levels";
+import { startEngine } from "../engine/start";
+import type { PlaybackEngine } from "../engine/types";
 
 export type NowPlaying = {
   id: string;
@@ -87,6 +90,61 @@ export const timeStore = createStore({ time: 0, duration: 0 });
 const log = (...args: unknown[]) => console.log("%c[orchard]", "color:#ff375f", ...args);
 
 // ---------------------------------------------------------------------------
+// Who plays: Orchard's two-player engine, or the page's own MusicKit
+// ---------------------------------------------------------------------------
+//
+// The engine plays every Apple Music queue. The page's MusicKit still plays
+// stations (only it can fetch a station's next songs) and takes over
+// everything if the engine can't start.
+
+let engine: PlaybackEngine | null = null;
+let engineDriving = false;
+
+/** Whoever plays Apple Music right now. (The engine has the same playback controls as MusicKit.) */
+const playback = (): MusicKitInstance => (engineDriving && engine ? (engine as unknown as MusicKitInstance) : mk());
+/** The two-player engine is playing (not local files, not a station). */
+const onEngine = () => engineDriving && !isLocalMode();
+
+/** Hand playback to the engine or back to the page's MusicKit; the other one goes quiet. */
+function driveWithEngine(on: boolean): void {
+  if (!engine || on === engineDriving) return;
+  const before = playback();
+  engineDriving = on; // first: events from the one going quiet are ignored from here on
+  setEngineDriven(onEngine());
+  playback().repeatMode = playerStore.get().repeat;
+  try {
+    void Promise.resolve(on ? before.pause() : before.stop()).catch(() => {});
+  } catch {
+    /* it wasn't playing */
+  }
+}
+
+let engineStart: Promise<void> | null = null;
+/** Starts the engine once (needs a signed-in account). Without it, everything plays as before. */
+function engineReady(): Promise<void> {
+  engineStart ??= startEngine({ holdAtEnd: () => sleepEndOfSong }).then((e) => {
+    if (!e) return;
+    engine = e;
+    listenTo(e as unknown as MusicKitInstance);
+  });
+  return engineStart;
+}
+
+/** For the "Right now" line in Settings: how the engine moved on to this song. */
+function noteChange(): void {
+  const c = engine?.debug().lastChange as { kind?: string; seconds?: number } | null | undefined;
+  if (c) console.info(`[orchard] engine: ${c.kind}${c.seconds ? ` (${c.seconds.toFixed(1)} s)` : ""}`);
+  if (c?.kind === "crossfade" && c.seconds) noteEngineMix("overlap", c.seconds);
+  else if (c?.kind === "loaded after the end" || c?.kind === "slow start") noteEngineMix("none", 0, "the next song wasn't ready in time");
+}
+
+// The engine does its own short fades on pause, resume and skip.
+const quickFadeOut = (ms?: number): Promise<void> => (onEngine() ? Promise.resolve() : fadeOutQuick(ms));
+const quickFadeBack = (): void => {
+  if (!onEngine()) fadeBack();
+};
+
+// ---------------------------------------------------------------------------
 // Notices (small toast in the UI)
 // ---------------------------------------------------------------------------
 
@@ -132,7 +190,25 @@ const isInterruptedPlay = (err: unknown) =>
   (err as { name?: string })?.name === "AbortError" || /interrupted by a new load|interrupted by a call to pause/i.test(String((err as { message?: string })?.message ?? err));
 
 async function loadQueue(list: Resource[], startWith: number): Promise<boolean> {
-  const m = mk();
+  if (engine) {
+    driveWithEngine(true);
+    playerStore.set({ busy: true });
+    try {
+      // (A song that won't play arrives as a playback error, like any other.)
+      await engine.setQueue({ items: list, startWith, startPlaying: true });
+    } finally {
+      playerStore.set({ busy: false });
+    }
+    return true;
+  }
+  const m = playback();
+  // Someone else took over while this was loading (the engine got ready, a
+  // local file): MusicKit would still start its song underneath.
+  const replaced = async () => {
+    if (playback() === m && !isLocalMode()) return false;
+    await Promise.resolve(m.stop()).catch(() => {});
+    return true;
+  };
   playerStore.set({ busy: true });
   try {
     try {
@@ -151,6 +227,7 @@ async function loadQueue(list: Resource[], startWith: number): Promise<boolean> 
         } catch (err) {
           if (!isInterruptedPlay(err) || !(m.queue?.length ?? 0)) throw err;
         }
+        if (await replaced()) return false;
         const length = m.queue?.length ?? m.queue?.items?.length ?? 0;
         if (length === 0) throw new Error("queue came back empty");
         if (length < list.length) log(`queue: ${length}/${list.length} tracks accepted via "${strategy.name}"`);
@@ -163,12 +240,15 @@ async function loadQueue(list: Resource[], startWith: number): Promise<boolean> 
         const at = findInQueue(want, items, startWith);
         const target = at >= 0 ? at : Math.min(startWith, length - 1);
         if (m.queue.position !== target || !m.nowPlayingItem) await m.changeToMediaAtIndex(target);
+        if (await replaced()) return false;
         if (!m.isPlaying) await m.play().catch((err: unknown) => {
           if (!isInterruptedPlay(err)) throw err;
         });
+        if (await replaced()) return false;
         log(`queue loaded: ${length} tracks via "${strategy.name}", starting at ${target}${target !== startWith ? ` (list index ${startWith})` : ""}`);
         return true;
       } catch (err) {
+        if (await replaced()) return false;
         log(`setQueue strategy "${strategy.name}" failed:`, err);
       }
     }
@@ -232,6 +312,9 @@ export async function playTracks(
   await loadQueue(ordered, shuffle ? 0 : start);
 }
 
+/** Goes up with every station asked for: only the latest one starts. */
+let stationRequest = 0;
+
 /** Play an Apple Music station ("ra.<songId>" for a song's radio). */
 export async function playStation(stationId: string): Promise<void> {
   // Like every other play path: forget the restored song and any outage resume,
@@ -245,8 +328,16 @@ export async function playStation(stationId: string): Promise<void> {
   setContext("station");
   sourceStore.set({ id: null });
   currentContext = null;
-  const m = mk();
+  driveWithEngine(false);
+  const m = playback();
+  const mine = ++stationRequest;
   await m.setQueue({ station: stationId, startPlaying: true });
+  if (playback() !== m || isLocalMode()) {
+    // You started something else while the station was loading.
+    await m.stop();
+    return;
+  }
+  if (mine !== stationRequest) return;
   await m.play();
 }
 
@@ -276,7 +367,7 @@ export async function queueMany(tracks: Resource[], method: "playNext" | "playLa
   if (!playable.length) return notify("None of these songs are available.");
   if (localQueueAdd(playable, method)) return;
   if (isLocalMode()) return notify("Apple Music songs can't join a local-files queue yet.");
-  const m = mk();
+  const m = playback();
   if (!m.queue?.length) {
     await playTracks(playable, 0);
   } else {
@@ -297,7 +388,7 @@ async function addToQueue(track: Resource, method: "playNext" | "playLater"): Pr
     notify("Apple Music songs can't join a local-files queue yet. Play it directly instead.");
     return;
   }
-  const m = mk();
+  const m = playback();
   if (!m.queue?.length) {
     await playTracks([track]);
     return;
@@ -329,7 +420,7 @@ export function holdPlaying(ms = 8000): void {
   // If the next song never starts, fall back to the real state.
   transitionTimer = setTimeout(() => {
     transitionUntil = 0;
-    const real = isLocalMode() ? !!localEl && !localEl.paused : mk().isPlaying;
+    const real = isLocalMode() ? !!localEl && !localEl.paused : playback().isPlaying;
     playerStore.set({ isPlaying: real });
   }, ms + 50);
 }
@@ -349,7 +440,7 @@ function playingReached(): void {
   if ((playerStore.get().nowPlaying?.id ?? null) === holdFrom) return;
   clearTimeout(settleTimer);
   settleTimer = setTimeout(() => {
-    const playing = isLocalMode() ? !!localEl && !localEl.paused : mk().isPlaying;
+    const playing = isLocalMode() ? !!localEl && !localEl.paused : playback().isPlaying;
     if (playing) endHold();
   }, 700);
 }
@@ -368,12 +459,20 @@ transitionHooks.overlapBlocked = () => {
 };
 
 export async function togglePlay(): Promise<void> {
+  if (restoring) {
+    // The saved song is shown but the player is still starting: do it then.
+    playAfterRestore = !playAfterRestore;
+    playerStore.set({ isPlaying: playAfterRestore });
+    return;
+  }
+  // The button shows "pause" while the next song loads, so that's what it does.
+  const loadingShownAsPlaying = onEngine() && playerStore.get().isPlaying && playback().playbackState === PlaybackState.loading;
   endHold();
   if (restoredStart && !isLocalMode()) {
     // First play after a restart: start exactly the saved song (pendingSeek moves it to the saved spot).
     const { index } = restoredStart;
     restoredStart = null;
-    const m = mk();
+    const m = playback();
     try {
       if (m.queue?.position !== index || !m.nowPlayingItem) await m.changeToMediaAtIndex(index);
       if (!m.isPlaying) await m.play();
@@ -387,10 +486,10 @@ export async function togglePlay(): Promise<void> {
     // Pressing play during an outage: try right away, same song, same spot.
     const r = netRecovery;
     cancelNetRecovery();
-    const m = mk();
+    const m = playback();
     try {
-      if (r.pos >= 0) await m.changeToMediaAtIndex(r.pos);
-      if (r.time > 2) pendingSeek = { id: m.nowPlayingItem?.id ?? "", time: r.time };
+      if (r.pos >= 0 && !onEngine()) await m.changeToMediaAtIndex(r.pos); // (the engine still has the song and the spot)
+      if (r.time > 2 && !onEngine()) pendingSeek = { id: m.nowPlayingItem?.id ?? "", time: r.time };
       await m.play();
     } catch (err) {
       log("manual resume failed", err);
@@ -400,21 +499,21 @@ export async function togglePlay(): Promise<void> {
   if (isLocalMode()) {
     const el = localElement();
     if (!el.paused) {
-      await fadeOutQuick();
+      await quickFadeOut();
       el.pause();
     } else if (localQueue.length) {
       await el.play().catch(() => {});
-      fadeBack();
+      quickFadeBack();
     }
     return;
   }
-  const m = mk();
-  if (m.isPlaying) {
-    await fadeOutQuick(); // smooth pause (when enabled)
+  const m = playback();
+  if (m.isPlaying || loadingShownAsPlaying) {
+    await quickFadeOut(); // smooth pause (when enabled)
     await m.pause();
   } else if (m.queue?.length) {
     await m.play();
-    fadeBack();
+    quickFadeBack();
   }
 }
 
@@ -424,9 +523,9 @@ export async function next(): Promise<void> {
   restoredStart = null;
   noteUserChange();
   holdPlaying();
-  await fadeOutQuick(140);
+  await quickFadeOut(140);
   if (isLocalMode()) return localAdvance(true);
-  await mk().skipToNextItem();
+  await playback().skipToNextItem();
 }
 
 export async function previous(): Promise<void> {
@@ -436,21 +535,21 @@ export async function previous(): Promise<void> {
   holdPlaying();
   if (isLocalMode()) {
     const el = localElement();
-    await fadeOutQuick(140);
+    await quickFadeOut(140);
     if (el.currentTime > 3 || localPos <= 0) {
       el.currentTime = 0;
       endHold();
-      fadeBack();
+      quickFadeBack();
     } else await loadLocalAt(localPos - 1);
     return;
   }
-  const m = mk();
-  await fadeOutQuick(140);
+  const m = playback();
+  await quickFadeOut(140);
   // Like every music app: restart the song unless we're near its beginning.
   if (m.currentPlaybackTime > 3) {
     await m.seekToTime(0);
     endHold();
-    fadeBack();
+    quickFadeBack();
   } else await m.skipToPreviousItem();
 }
 
@@ -459,7 +558,7 @@ export const seek = async (seconds: number) => {
     localElement().currentTime = seconds;
     return;
   }
-  const m = mk();
+  const m = playback();
   // A restored (paused, not yet started) song: remember the spot for when it starts.
   if (pendingSeek && !m.isPlaying) {
     pendingSeek = { ...pendingSeek, time: seconds };
@@ -508,7 +607,7 @@ export const jumpTo = async (index: number) => {
   noteUserChange();
   holdPlaying();
   if (isLocalMode()) return loadLocalAt(index);
-  await mk().changeToMediaAtIndex(index);
+  await playback().changeToMediaAtIndex(index);
 };
 
 // ---------------------------------------------------------------------------
@@ -518,7 +617,7 @@ export const jumpTo = async (index: number) => {
 /** A queue item as an API-style resource (for the track menu). */
 export function queueItemResource(index: number): Resource | undefined {
   if (isLocalMode()) return localQueue[index];
-  const item = mk().queue?.items?.[index];
+  const item = playback().queue?.items?.[index];
   if (!item) return undefined;
   const lib = item.id.startsWith("i.");
   return {
@@ -548,7 +647,7 @@ type InternalQueue = {
  */
 /** Removes queue items after the current song. `rebuild: false` = only in place (returns false if that wasn't possible). */
 async function removeQueueIndices(indices: number[], opts: { rebuild?: boolean; keepContext?: boolean } = {}): Promise<boolean> {
-  const m = mk();
+  const m = playback();
   const pos = m.queue?.position ?? -1;
   const targets = [...new Set(indices)].filter((i) => i > pos && i < (m.queue?.length ?? 0)).sort((a, b) => b - a);
   if (!targets.length) return true;
@@ -567,6 +666,10 @@ async function removeQueueIndices(indices: number[], opts: { rebuild?: boolean; 
       const pp = t.attributes?.playParams;
       return !(removedIds.has(t.id) || (pp?.id && removedIds.has(pp.id)) || (pp?.catalogId && removedIds.has(pp.catalogId)));
     });
+  }
+  if (engineDriving && engine) {
+    engine.removeAt(targets);
+    return true;
   }
   const ok = () => {
     const now = (m.queue?.items ?? []).map((x) => x.id);
@@ -627,16 +730,17 @@ async function removeQueueIndices(indices: number[], opts: { rebuild?: boolean; 
 
 /** Reloads the queue as these current indexes, in this order, resuming the current song where it was. */
 async function rebuildQueue(order: number[]): Promise<void> {
-  const m = mk();
+  const m = playback();
   const pos = m.queue?.position ?? -1;
   const list = order.map((i) => queueItemResource(i)).filter((r): r is Resource => !!r);
   const time = m.currentPlaybackTime;
   const wasPlaying = m.isPlaying;
   if (await loadQueue(list, Math.max(0, pos))) {
-    if (time > 1) await m.seekToTime(time);
-    if (!wasPlaying) await m.pause();
+    const by = playback(); // (loading may have moved it to the engine)
+    if (time > 1) await by.seekToTime(time);
+    if (!wasPlaying) await by.pause();
   }
-  syncQueue(m);
+  syncQueue(playback());
 }
 
 /**
@@ -645,7 +749,7 @@ async function rebuildQueue(order: number[]): Promise<void> {
  * picked up, so a queue that changed mid-drag is left alone.
  */
 export async function moveInQueue(from: number, to: number, id: string): Promise<void> {
-  const m = isLocalMode() ? null : mk();
+  const m = isLocalMode() ? null : playback();
   const items: { id: string }[] = m ? (m.queue?.items ?? []) : localQueue;
   const pos = m ? (m.queue?.position ?? -1) : localPos;
   // The current song may have moved on during the drag: never drop at or above it.
@@ -655,6 +759,7 @@ export async function moveInQueue(from: number, to: number, id: string): Promise
     localQueue = moveItem(localQueue, from, gap);
     return syncLocalQueue();
   }
+  if (engineDriving && engine) return engine.move(from, gap);
   // In place first (MusicKit's own item list), so playback isn't touched.
   const before = items.map((x) => x.id);
   const expected = moveItem(before, from, gap);
@@ -698,7 +803,7 @@ export async function clearUpNext(): Promise<void> {
     syncLocalQueue();
     return notify("Up Next cleared", 2000);
   }
-  const m = mk();
+  const m = playback();
   const pos = m.queue?.position ?? -1;
   const len = m.queue?.length ?? 0;
   const indices = Array.from({ length: Math.max(0, len - pos - 1) }, (_, k) => pos + 1 + k);
@@ -715,7 +820,7 @@ export function setVolume(volume: number): void {
 }
 
 export function cycleRepeat(): void {
-  const m = mk();
+  const m = playback();
   const order = [RepeatMode.none, RepeatMode.all, RepeatMode.one];
   const nextMode = order[(order.indexOf(playerStore.get().repeat as 0 | 1 | 2) + 1) % order.length];
   try {
@@ -733,7 +838,7 @@ function setShuffleFlag(on: boolean): void {
 
 /** Toggle shuffle mid-playback. Only Up Next changes; the current song keeps playing. */
 export async function toggleShuffle(): Promise<void> {
-  const m = mk();
+  const m = playback();
   const on = !playerStore.get().shuffle;
   setShuffleFlag(on);
   if (isLocalMode()) {
@@ -781,8 +886,9 @@ export async function toggleShuffle(): Promise<void> {
   const time = m.currentPlaybackTime;
   const wasPlaying = m.isPlaying;
   if (await loadQueue([cur, ...next], 0)) {
-    if (time > 1) await m.seekToTime(time);
-    if (!wasPlaying) await m.pause();
+    const by = playback();
+    if (time > 1) await by.seekToTime(time);
+    if (!wasPlaying) await by.pause();
   }
 }
 
@@ -922,12 +1028,13 @@ async function playLocal(tracks: Resource[], startIndex: number, shuffleOpt?: bo
   const shuffle = shuffleOpt ?? playerStore.get().shuffle;
   if (shuffleOpt !== undefined) setShuffleFlag(shuffleOpt);
   try {
-    if (mk().isPlaying) await mk().pause();
+    await playback().pause(); // also when its song is still loading
   } catch {
     /* MusicKit not ready */
   }
   const el = localElement();
   playerStore.set({ mode: "local" });
+  setEngineDriven(false);
   setTransport(localTransport, el);
   localOriginal = list;
   localQueue = shuffle ? shuffleKeepFirst(list, list[start]) : list;
@@ -1001,13 +1108,15 @@ function stopLocal(): void {
   localEl?.pause();
   playerStore.set({ mode: "apple" });
   setTransport(null);
+  setEngineDriven(onEngine());
 }
 
 /** For the lyrics clock: what's the playback time right now? */
 export function clockSample(): { reported: number; playing: boolean; precise?: number } {
   if (isLocalMode() && localEl) return { reported: localEl.currentTime, playing: !localEl.paused, precise: localEl.currentTime };
-  const m = mk();
-  return { reported: m.currentPlaybackTime, playing: m.isPlaying };
+  const m = playback();
+  // (The engine's time is exact; MusicKit's is in whole seconds.)
+  return { reported: m.currentPlaybackTime, playing: m.isPlaying, precise: onEngine() ? m.currentPlaybackTime : undefined };
 }
 
 // ---------------------------------------------------------------------------
@@ -1026,6 +1135,7 @@ export async function signIn(): Promise<void> {
 }
 
 export async function signOut(): Promise<void> {
+  await engine?.stop();
   await mk().unauthorize();
   playerStore.set({ authorized: false });
 }
@@ -1140,8 +1250,8 @@ function installMediaKeys(): void {
   const ms = navigator.mediaSession;
   const safe = (fn: () => unknown) => () => void Promise.resolve(fn()).catch(() => {});
   try {
-    ms.setActionHandler("play", safe(() => (isLocalMode() ? localElement().play() : restoredStart ? togglePlay() : mk().play())));
-    ms.setActionHandler("pause", safe(() => (endHold(), isLocalMode() ? localElement().pause() : mk().pause())));
+    ms.setActionHandler("play", safe(() => (isLocalMode() ? localElement().play() : restoredStart ? togglePlay() : playback().play())));
+    ms.setActionHandler("pause", safe(() => (endHold(), isLocalMode() ? localElement().pause() : playback().pause())));
     ms.setActionHandler("nexttrack", safe(next));
     ms.setActionHandler("previoustrack", safe(previous));
     ms.setActionHandler("seekto", (d) => {
@@ -1155,16 +1265,12 @@ function installMediaKeys(): void {
 /** The current song as an API-style resource (for menus, links, rating). */
 export function nowPlayingResource(): Resource | undefined {
   if (isLocalMode()) return localQueue[localPos];
-  const m = mk();
+  const m = playback();
   const pos = m.queue?.position ?? -1;
   return pos >= 0 ? queueItemResource(pos) : undefined;
 }
 
 export function initPlayer(m: MusicKitInstance): void {
-  let consecutiveErrors = 0;
-  let advanceTimer: ReturnType<typeof setTimeout> | undefined;
-  let stallTimer: ReturnType<typeof setTimeout> | undefined;
-
   applyVolume(playerStore.get().volume);
   setPlayContext(playerStore.get().context === "song" ? "other" : playerStore.get().context);
 
@@ -1178,11 +1284,21 @@ export function initPlayer(m: MusicKitInstance): void {
   });
   syncQueue(m);
   installMediaKeys();
+  m.addEventListener("authorizationStatusDidChange", () => playerStore.set({ authorized: m.isAuthorized }));
+  listenTo(m);
+}
+
+/** Follow a player's events (only while it's the one playing). */
+function listenTo(m: MusicKitInstance): void {
+  let consecutiveErrors = 0;
+  let advanceTimer: ReturnType<typeof setTimeout> | undefined;
+  let stallTimer: ReturnType<typeof setTimeout> | undefined;
+  const elsewhere = () => isLocalMode() || playback() !== m;
 
   const queueRemaining = () => (m.queue?.position ?? 0) < (m.queue?.length ?? 0) - 1;
 
   m.addEventListener("playbackStateDidChange", () => {
-    if (isLocalMode()) return;
+    if (elsewhere()) return;
     const state = m.playbackState;
     if (state === PlaybackState.playing) playingReached();
     else {
@@ -1194,10 +1310,12 @@ export function initPlayer(m: MusicKitInstance): void {
     clearTimeout(advanceTimer);
     clearTimeout(stallTimer);
     if (state === PlaybackState.paused && !holding()) scheduleSessionSave();
+    // "End of current song": the engine paused at the end of the song.
+    if (state === PlaybackState.paused && sleepEndOfSong && onEngine() && engine?.debug().finished) sleepAfterSong(m);
 
     if (state === PlaybackState.playing) {
       consecutiveErrors = 0;
-      ensureAudible();
+      if (!onEngine()) ensureAudible();
       if (pendingSeek !== null) {
         const p = pendingSeek;
         pendingSeek = null;
@@ -1211,7 +1329,7 @@ export function initPlayer(m: MusicKitInstance): void {
     // "playlist stops after one song" bug in wrappers).
     if (state === PlaybackState.ended || state === PlaybackState.completed) {
       advanceTimer = setTimeout(() => {
-        if (netRecovery) return;
+        if (netRecovery || elsewhere()) return;
         const s = m.playbackState;
         const moving = s === PlaybackState.playing || s === PlaybackState.loading || s === PlaybackState.seeking;
         if (moving) return;
@@ -1230,12 +1348,12 @@ export function initPlayer(m: MusicKitInstance): void {
     // Watchdog 2: stuck buffering. Nudge once, then skip.
     if (state === PlaybackState.waiting || state === PlaybackState.stalled) {
       stallTimer = setTimeout(() => {
-        if (netRecovery) return;
+        if (netRecovery || elsewhere()) return;
         if (m.playbackState !== PlaybackState.waiting && m.playbackState !== PlaybackState.stalled) return;
         log("watchdog: stalled, nudging playback");
         void m.seekToTime(m.currentPlaybackTime).catch(() => {});
         stallTimer = setTimeout(() => {
-          if (netRecovery) return;
+          if (netRecovery || elsewhere()) return;
           if (m.playbackState === PlaybackState.waiting || m.playbackState === PlaybackState.stalled) {
             log("watchdog: still stalled, skipping");
             if (queueRemaining()) void m.skipToNextItem().catch(() => {});
@@ -1246,7 +1364,7 @@ export function initPlayer(m: MusicKitInstance): void {
   });
 
   m.addEventListener("nowPlayingItemDidChange", () => {
-    if (isLocalMode()) return;
+    if (elsewhere()) return;
     const np = withContextArtwork(toNowPlaying(m.nowPlayingItem), m.nowPlayingItem);
     if (pendingSeek && m.nowPlayingItem && !pendingFor(m.nowPlayingItem)) pendingSeek = null;
     playerStore.set({ nowPlaying: np, position: m.queue?.position ?? -1 });
@@ -1261,7 +1379,8 @@ export function initPlayer(m: MusicKitInstance): void {
         }
       }, 1500);
     }
-    onTrackChange(np?.id ?? null);
+    if (onEngine()) noteChange();
+    else onTrackChange(np?.id ?? null);
     scheduleSessionSave();
     if (sleepEndOfSong && np && !userChangedRecently()) {
       // "End of current song" sleep timer: the song ended before the time
@@ -1272,22 +1391,22 @@ export function initPlayer(m: MusicKitInstance): void {
   });
 
   m.addEventListener("queueItemsDidChange", () => {
-    if (isLocalMode() || queueBatch) return;
+    if (elsewhere() || queueBatch) return;
     syncQueue(m); // (schedules the session save)
   });
-  m.addEventListener("queuePositionDidChange", () => !isLocalMode() && playerStore.set({ position: m.queue?.position ?? -1 }));
+  m.addEventListener("queuePositionDidChange", () => !elsewhere() && playerStore.set({ position: m.queue?.position ?? -1 }));
 
   m.addEventListener("playbackTimeDidChange", () => {
-    if (isLocalMode()) return;
+    if (elsewhere()) return;
     // Restored song not started yet: keep showing where you left off.
     if (pendingSeek && !m.isPlaying && (!m.nowPlayingItem || pendingFor(m.nowPlayingItem))) {
       timeStore.set({ time: pendingSeek.time, duration: m.currentPlaybackDuration || timeStore.get().duration });
       return;
     }
     timeStore.set({ time: m.currentPlaybackTime, duration: m.currentPlaybackDuration });
-    onTime(m.currentPlaybackTime, m.currentPlaybackDuration);
+    if (!onEngine()) onTime(m.currentPlaybackTime, m.currentPlaybackDuration);
     // "End of current song": pause in the last moment of this song, so the next one never starts.
-    if (sleepEndOfSong && m.isPlaying) {
+    if (sleepEndOfSong && m.isPlaying && !onEngine()) { // (the engine stops at the end by itself: holdAtEnd)
       const pt = applePlaybackTime();
       const left = pt ? pt.duration - pt.time : Infinity;
       // Whole-second time (no media element to read): stop in the last second instead.
@@ -1296,6 +1415,7 @@ export function initPlayer(m: MusicKitInstance): void {
   });
   let previewWarned = false;
   m.addEventListener("playbackDurationDidChange", () => {
+    if (elsewhere()) return;
     const duration = m.currentPlaybackDuration;
     timeStore.set({ duration });
     // Full song is longer than ~31s but we're only getting a 30s stream:
@@ -1307,18 +1427,20 @@ export function initPlayer(m: MusicKitInstance): void {
     }
   });
 
-  m.addEventListener("repeatModeDidChange", () => playerStore.set({ repeat: m.repeatMode }));
-  m.addEventListener("authorizationStatusDidChange", () => playerStore.set({ authorized: m.isAuthorized }));
+  m.addEventListener("repeatModeDidChange", () => !elsewhere() && playerStore.set({ repeat: m.repeatMode }));
 
   // Recovery: skip tracks that fail to play instead of halting the playlist,
   // unless the problem is the connection: then every song would fail, so wait
   // for the network to come back and resume the same song where it stopped.
   const onError = (event: unknown) => {
-    log("playback error", event);
+    if (elsewhere()) return;
+    log("playback error", safeText(event));
+    // (The engine gives up on a song that hangs for 15 s: one more try is enough then.)
+    const tooSlow = (event as { name?: string } | null)?.name === "LoadTimeout";
     // A "network" error right after we resumed this same song twice is
     // really the song: skip it like any other failure.
     const id = m.nowPlayingItem?.id ?? null;
-    const repeatFail = !!lastResume && lastResume.id === id && Date.now() - lastResume.at < 30_000 && lastResume.count >= 2;
+    const repeatFail = !!lastResume && lastResume.id === id && Date.now() - lastResume.at < 30_000 && lastResume.count >= (tooSlow ? 1 : 2);
     if (isNetworkError(event) && !repeatFail) {
       void recoverFromNetworkError(m);
       return;
@@ -1331,7 +1453,13 @@ export function initPlayer(m: MusicKitInstance): void {
       return;
     }
     notify(`Skipped "${title}" - it couldn't be played.`);
-    if (queueRemaining()) setTimeout(() => void m.skipToNextItem().catch(() => {}), 400);
+    const bad = m.nowPlayingItem;
+    if (queueRemaining()) {
+      setTimeout(() => {
+        // Not if you've started something else meanwhile.
+        if (!elsewhere() && m.nowPlayingItem === bad) void m.skipToNextItem().catch(() => {});
+      }, 400);
+    }
   };
   m.addEventListener("mediaPlaybackError", onError);
 }
@@ -1343,6 +1471,7 @@ export function initPlayer(m: MusicKitInstance): void {
 /** MusicKit network failures: "NETWORK_ERROR; Could not fetch manifest", "loadSegmentError", fetch failures. */
 export function isNetworkError(event: unknown): boolean {
   if (typeof navigator !== "undefined" && navigator.onLine === false) return true;
+  if ((event as { name?: string } | null)?.name === "LoadTimeout") return true;
   let text = "";
   try {
     const e = event as { errorCode?: string; name?: string; message?: string; description?: string; reason?: string };
@@ -1416,8 +1545,8 @@ async function recoverFromNetworkError(m: MusicKitInstance): Promise<void> {
     connectionStore.set({ problem: false });
     noteResume(r.id);
     try {
-      if (r.pos >= 0) await m.changeToMediaAtIndex(r.pos);
-      if (r.time > 2) pendingSeek = { id: m.nowPlayingItem?.id ?? "", time: r.time };
+      if (r.pos >= 0 && !onEngine()) await m.changeToMediaAtIndex(r.pos); // (the engine still has the song and the spot)
+      if (r.time > 2 && !onEngine()) pendingSeek = { id: m.nowPlayingItem?.id ?? "", time: r.time };
       await m.play();
       notify("Connection's back. Resuming.", 2500);
     } catch (err) {
@@ -1466,6 +1595,10 @@ const pendingFor = (item: MKMediaItem | null | undefined) =>
   !!pendingSeek && !!item && (item.id === pendingSeek.id || !!pendingSeek.ids?.includes(item.id));
 /** Restored but not started yet: which queue item to start on when you press play. */
 let restoredStart: { index: number } | null = null;
+/** The saved song is on screen while the engine is still starting. */
+let restoring = false;
+/** You pressed Play during that. */
+let playAfterRestore = false;
 let sessionTimer: ReturnType<typeof setTimeout> | undefined;
 /** Don't overwrite the saved session before we've had the chance to restore it. */
 let sessionReady = false;
@@ -1488,7 +1621,7 @@ function scheduleSessionSave(): void {
 function savePosition(): void {
   if (!sessionReady || isLocalMode() || !playbackPrefs().resume) return;
   try {
-    const m = mk();
+    const m = playback();
     const pos = m.queue?.position ?? -1;
     if (pos < 0 || !m.nowPlayingItem) return;
     const time = pendingSeek && !m.isPlaying ? pendingSeek.time : m.currentPlaybackTime || 0;
@@ -1510,7 +1643,7 @@ let savedWindow: SaveWindow | null = null;
 function saveSession(): void {
   if (!sessionReady || isLocalMode() || !playbackPrefs().resume) return;
   try {
-    const m = mk();
+    const m = playback();
     const len = m.queue?.length ?? 0;
     const pos = m.queue?.position ?? -1;
     if (!len || pos < 0) return;
@@ -1541,12 +1674,19 @@ function saveSession(): void {
 
 /** Put the last queue back (paused at the same spot) after a restart. */
 export async function restoreSession(): Promise<void> {
+  void engineReady();
   // After a crash recovery (the window reloaded itself) pick the music back up
   // where it was, even if "resume last session" is off.
   try {
     await restoreSessionInner();
   } finally {
     sessionReady = true;
+    const play = playAfterRestore;
+    playAfterRestore = false;
+    if (play && !playback().isPlaying && !isLocalMode()) {
+      playerStore.set({ isPlaying: false });
+      void togglePlay();
+    }
   }
 }
 
@@ -1569,7 +1709,22 @@ async function restoreSessionInner(): Promise<void> {
     const at = p.id ? s.items.findIndex((t) => t.id === p.id || t.attributes?.playParams?.id === p.id || t.attributes?.playParams?.catalogId === p.id) : -1;
     if (at >= 0) s = { ...s, position: at, time: p.time, playing: p.playing, savedAt: p.savedAt };
   }
-  const m = mk();
+  const changesBefore = userChangeAt;
+  const shown = s?.items?.[s.position];
+  if (s && shown && !playback().isPlaying) {
+    // Show the saved song right away; the players can take a few seconds to start.
+    playerStore.set({ nowPlaying: resourceNowPlaying(shown) });
+    timeStore.set({ time: s.time, duration: (shown.attributes?.durationInMillis ?? 0) / 1000 });
+    restoring = true;
+  }
+  try {
+    await engineReady();
+  } finally {
+    restoring = false;
+  }
+  if (userChangeAt !== changesBefore) return; // you started something meanwhile
+  driveWithEngine(!playback().isPlaying);
+  const m = playback();
   // (Apple's page may have put its own last song in the queue; ours wins unless it's playing.)
   if (!s?.items?.length || m.isPlaying) return;
   try {
@@ -1590,6 +1745,12 @@ async function restoreSessionInner(): Promise<void> {
     const pp = want?.attributes?.playParams;
     const ids = [want?.id, pp?.id, pp?.catalogId, m.nowPlayingItem?.id, items[index]?.id].filter((x): x is string => !!x);
     pendingSeek = ids.length ? { id: ids[0], time: s.time, ids } : null;
+    if (onEngine()) {
+      // The engine keeps the spot itself: Play starts right there.
+      if (s.time > 2) await m.seekToTime(s.time);
+      pendingSeek = null;
+      restoredStart = null;
+    }
     syncQueue(m);
     // MusicKit often has no "now playing" until play is pressed: show the
     // saved song (and where it was) in the player bar anyway.
@@ -1609,7 +1770,7 @@ async function restoreSessionInner(): Promise<void> {
 }
 setInterval(() => {
   try {
-    if (!isLocalMode() && mk().isPlaying) savePosition();
+    if (!isLocalMode() && playback().isPlaying) savePosition();
   } catch {
     /* not ready */
   }
@@ -1653,10 +1814,18 @@ const userChangedRecently = () => Date.now() - userChangeAt < 4000;
 async function sleepNow(): Promise<void> {
   clearTimeout(sleepTimer);
   sleepStore.set({ until: null, endOfSong: false });
-  await fadeOutQuick(2500);
+  if (onEngine()) {
+    // Turn the volume down over 2.5 s, pause, and put it back for next time.
+    const v = playerStore.get().volume;
+    for (let i = 24; i >= 0; i--) {
+      applyVolume((v * i) / 25);
+      await new Promise((r) => setTimeout(r, 100));
+    }
+    setTimeout(() => applyVolume(playerStore.get().volume), 600);
+  } else await fadeOutQuick(2500);
   try {
     if (isLocalMode()) localEl?.pause();
-    else await mk().pause();
+    else await playback().pause();
   } catch {
     /* ignore */
   }
