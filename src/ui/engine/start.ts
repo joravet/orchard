@@ -4,12 +4,13 @@ import { audioStore, fadeStatusStore } from "../state/audio";
 import { loadSetting } from "../state/store";
 import { createConductor } from "./conductor";
 import { safeText } from "./levels";
+import { anySongPlayer, createFilePlayer } from "./filePlayer";
 import { createMixer } from "./mixer";
 import { createSongPlayer } from "./songPlayer";
 import type { MixSettings, PlaybackEngine, SlotId, SongPlayer } from "./types";
 
 /** Resolves with null when it can't start (no Web Audio, frames blocked...): the page's MusicKit plays then. */
-export async function startEngine(opts: { holdAtEnd: () => boolean }): Promise<PlaybackEngine | null> {
+export async function startEngine(opts: { holdAtEnd: () => boolean; /** Web Audio gets no sound from local files here. */ onSilentFiles: () => void }): Promise<PlaybackEngine | null> {
   // Way back to the old player for comparing: localStorage "orchard.engine.twoPlayers" = false.
   if (!mk().isAuthorized || !loadSetting("engine.twoPlayers", true)) return null;
   const mixer = createMixer();
@@ -21,7 +22,10 @@ export async function startEngine(opts: { holdAtEnd: () => boolean }): Promise<P
       Promise.all([make("a"), make("b")]),
       new Promise<never>((_, no) => setTimeout(() => no(new Error("the players took too long to start")), 25_000)),
     ]);
-    const players: Record<SlotId, SongPlayer> = { a: started[0], b: started[1] };
+    const players: Record<SlotId, SongPlayer> = {
+      a: anySongPlayer(started[0], createFilePlayer("a", opts.onSilentFiles)),
+      b: anySongPlayer(started[1], createFilePlayer("b", opts.onSilentFiles)),
+    };
     const settings = (): MixSettings => {
       const s = audioStore.get().settings;
       const fades = s.overlap && s.fadeContexts.includes(fadeStatusStore.get().context);

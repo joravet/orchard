@@ -100,6 +100,7 @@ export function slimTrack(r: Resource): Resource {
   return {
     id: r.id,
     type: r.type,
+    ...(r.type === "local-songs" ? { href: r.href } : null), // the file itself
     attributes: {
       name: a.name,
       artistName: a.artistName,

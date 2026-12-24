@@ -1276,6 +1276,8 @@ type Slot = {
   fade: GainNode;
   meters: AnalyserNode[];
   elements: Set<HTMLMediaElement>;
+  /** Only this element may be heard (a local file is playing; MusicKit's own may still be winding down). */
+  solo: HTMLMediaElement | null;
   ramp: Ramp;
   song: string | null;
   loudness: number | null;
@@ -1320,7 +1322,7 @@ function buildSlot(g: Graph): Slot {
   shelf.connect(split);
   split.connect(meters[0], 0);
   split.connect(meters[1], 1);
-  return { input, norm, fade, meters, elements: new Set(), ramp: flatRamp(0), song: null, loudness: null, prior: undefined, blocks: [], subBlocks: [], recent: [] };
+  return { input, norm, fade, meters, elements: new Set(), solo: null, ramp: flatRamp(0), song: null, loudness: null, prior: undefined, blocks: [], subBlocks: [], recent: [] };
 }
 
 /** The players' nodes, or null when Orchard Audio is off or can't run. */
@@ -1337,11 +1339,22 @@ export function resumeEngine(): void {
   void graph?.ctx.resume();
 }
 
+const applySolo = (slot: Slot) => slot.elements.forEach((e) => (e.muted = !!slot.solo && e !== slot.solo));
+/** Let only this element of the slot be heard; null: all of them. */
+export function slotSolo(id: SlotId, el: HTMLMediaElement | null): void {
+  if (!slots) return;
+  slots[id].solo = el;
+  applySolo(slots[id]);
+}
+
 /** A player frame's media element, before it makes a sound. False: it can't go through the engine. */
 export function connectSlotElement(id: SlotId, el: HTMLMediaElement): boolean {
   applyElementSettings(el);
   resumeEngine();
-  if (slots?.[id].elements.has(el)) return true;
+  if (slots?.[id].elements.has(el)) {
+    applySolo(slots[id]);
+    return true;
+  }
   if (!startSlots() || !graph || !slots) return false;
   const slot = slots[id];
   try {
@@ -1352,6 +1365,7 @@ export function connectSlotElement(id: SlotId, el: HTMLMediaElement): boolean {
   }
   slot.elements.add(el);
   slotElements.add(el);
+  applySolo(slot);
   connected.add(el);
   el.volume = 1;
   audioStore.set({ status: "active" });

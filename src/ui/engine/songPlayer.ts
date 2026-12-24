@@ -3,8 +3,8 @@
  * same-origin frame, holding one song at a time. Its media element is fed into
  * this slot of Orchard's audio engine.
  *
- * Kept apart from the page's MusicKit (or they pause each other): its own "mk-player-tsid"
- * (or the players pause each other) and its own quiet media controls.
+ * Kept apart from the page's MusicKit: its own "mk-player-tsid" (or the
+ * players pause each other) and its own quiet media controls.
  *
  * Play reporting: privateEnabled is on while a song is prepared and switched
  * off right before play(), so a preload isn't a play and a real play counts
@@ -13,20 +13,16 @@
  */
 import { mk } from "../musickit/bridge";
 import type { MKMediaItem, MusicKitInstance } from "../musickit/types";
-import { applyKitQuality, connectSlotElement, resumeEngine, slotLoudnessNow, watchStreamFormat } from "../state/audio";
+import { applyKitQuality, connectSlotElement, resumeEngine, watchStreamFormat } from "../state/audio";
 import { hookMediaSrc } from "../state/output";
-import { introStart, loadAttempts, pickDuration, pickTime, safeText } from "./levels";
+import { findIntro, intros } from "./intro";
+import { loadAttempts, pickDuration, pickTime, safeText } from "./levels";
 import { Superseded, type LoadOptions, type SlotId, type SongPlayer, type SongPlayerEvent } from "./types";
 
 const MUSICKIT_URL = "https://js-cdn.music.apple.com/musickit/v3/musickit.js";
 const LOAD_MS = 15_000;
 const PLAY_MS = 8_000;
 const SEEK_MS = 3_500;
-/** Look for a song's first sound for at most this long. */
-const INTRO_SECONDS = 6;
-const INTRO_LUFS = -50;
-/** Where songs' sound starts, once found (0 = right away). */
-const intros = new Map<string, number>();
 
 type Kit = MusicKitInstance & {
   developerToken?: string;
@@ -363,7 +359,7 @@ function songPlayer(
       "the song to start loading"
     );
     if (skipSilence && at === 0) {
-      at = intros.get(next.id) ?? (await findIntro(check));
+      at = intros.get(next.id) ?? (await findIntro(slot, () => el, check));
       intros.set(next.id, at);
       if (loading) loading.at = at;
       if (at > 0) console.info(`[orchard] player ${slot}: skipping ${at.toFixed(1)} s of silence before the song`);
@@ -394,18 +390,6 @@ function songPlayer(
     );
     if (!el!.paused) await halt("pause");
     check();
-  }
-
-  /** Keep playing (unheard) until there's sound. Nothing within INTRO_SECONDS: start at the beginning after all. */
-  async function findIntro(check: () => void): Promise<number> {
-    const end = Date.now() + (INTRO_SECONDS + 1.5) * 1000;
-    while (el && !el.paused && el.currentTime < INTRO_SECONDS && Date.now() < end) {
-      const loudness = slotLoudnessNow(slot);
-      if (loudness !== null && loudness > INTRO_LUFS) return introStart(el.currentTime);
-      await sleep(50);
-      check();
-    }
-    return 0;
   }
 
   /** Forget the current song and fail whatever was waiting on it. */

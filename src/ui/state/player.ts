@@ -100,6 +100,9 @@ const log = (...args: unknown[]) => console.log("%c[orchard]", "color:#ff375f", 
 let engine: PlaybackEngine | null = null;
 let engineDriving = false;
 
+/** Local files play in the engine too, next to Apple Music songs (else: the player further down, on their own). */
+const filesOnEngine = () => !!engine && !localDirect;
+
 /** Whoever plays Apple Music right now. (The engine has the same playback controls as MusicKit.) */
 const playback = (): MusicKitInstance => (engineDriving && engine ? (engine as unknown as MusicKitInstance) : mk());
 /** The two-player engine is playing (not local files, not a station). */
@@ -122,7 +125,7 @@ function driveWithEngine(on: boolean): void {
 let engineStart: Promise<void> | null = null;
 /** Starts the engine once (needs a signed-in account). Without it, everything plays as before. */
 function engineReady(): Promise<void> {
-  engineStart ??= startEngine({ holdAtEnd: () => sleepEndOfSong }).then((e) => {
+  engineStart ??= startEngine({ holdAtEnd: () => sleepEndOfSong, onSilentFiles: playFilesDirectly }).then((e) => {
     if (!e) return;
     engine = e;
     listenTo(e as unknown as MusicKitInstance);
@@ -280,7 +283,8 @@ export function setContext(context: PlayContext): void {
   playerStore.set({ context });
   saveSetting("lastContext", context);
   // "song" plays use the "Everything else" fade setting.
-  setPlayContext(context === "song" ? "other" : context);
+  // Local files fade like "Library songs".
+  setPlayContext(context === "song" ? "other" : context === "local" && filesOnEngine() ? "library" : context);
 }
 
 export async function playTracks(
@@ -294,7 +298,11 @@ export async function playTracks(
   restoredStart = null;
   noteUserChange();
   holdPlaying();
-  if (tracks.length && tracks.every((t) => t.type === "local-songs")) {
+  const files = tracks.some((t) => t.type === "local-songs");
+  if (files && !filesOnEngine() && tracks.some((t) => t.type !== "local-songs")) {
+    // Without the engine they can't share a queue: leave the files out.
+    tracks = tracks.map((t) => (t.type === "local-songs" ? { ...t, attributes: { ...t.attributes, playParams: undefined } } : t));
+  } else if (files && !filesOnEngine()) {
     setContext(opts.context ?? "local");
     return playLocal(tracks, startIndex, opts.shuffle);
   }
@@ -302,7 +310,7 @@ export async function playTracks(
   stopLocal();
   const { list, start } = preparePlayable(tracks, startIndex);
   if (list.length === 0) {
-    notify("None of these tracks are playable in your region.");
+    notify(files ? "These files can't be played here (ALAC/AIFF). Import them to Apple Music instead." : "None of these tracks are playable in your region.");
     return;
   }
   const shuffle = opts.shuffle ?? playerStore.get().shuffle;
@@ -623,6 +631,7 @@ export function queueItemResource(index: number): Resource | undefined {
   return {
     id: item.id,
     type: item.type ?? (lib ? "library-songs" : "songs"),
+    ...(item.href ? { href: item.href } : null),
     attributes: {
       name: item.title,
       artistName: item.artistName,
@@ -1086,6 +1095,11 @@ async function localAdvance(manual: boolean): Promise<void> {
 function localQueueAdd(tracks: Resource[], method: "playNext" | "playLater"): boolean {
   const local = tracks.filter((t) => t.type === "local-songs" && t.attributes?.playParams);
   if (!local.length) return false;
+  if (filesOnEngine() && !isLocalMode()) {
+    if (playerStore.get().context !== "station") return false; // they queue like any other song
+    notify("Local files can't join a station.");
+    return true;
+  }
   if (!isLocalMode() || !localQueue.length) {
     if (local.length === tracks.length) {
       void playLocal(local, 0, false);
@@ -1100,6 +1114,22 @@ function localQueueAdd(tracks: Resource[], method: "playNext" | "playLater"): bo
   syncLocalQueue();
   notify(method === "playNext" ? `Playing next: ${local.length === 1 ? local[0].attributes?.name : `${local.length} songs`}` : `Added ${local.length === 1 ? "1 song" : `${local.length} songs`} to the queue`, 2500);
   return true;
+}
+
+/** Web Audio gets no sound from local files on this PC: play them the direct way from now on. */
+function playFilesDirectly(): void {
+  if (localDirect || !engine) return;
+  const m = playback();
+  const current = queueItemResource(m.queue?.position ?? -1);
+  const time = m.currentPlaybackTime;
+  console.warn("[orchard] local files are silent through the audio engine; playing them directly from now on");
+  localDirect = true;
+  saveSetting(LOCAL_DIRECT, true);
+  notify("Local files now play directly (the audio engine got no sound from them), so EQ doesn't apply to them.", 7000);
+  if (current?.type !== "local-songs") return;
+  const files = (m.queue?.items ?? []).map((_, i) => queueItemResource(i)).filter((t): t is Resource => t?.type === "local-songs");
+  const at = files.findIndex((t) => t.id === current.id);
+  void playLocal(files, at, false).then(() => (localElement().currentTime = time));
 }
 
 /** Leave local mode (Apple Music playback is starting). */
@@ -1152,7 +1182,7 @@ function toNowPlaying(item: MKMediaItem | null | undefined): NowPlaying | null {
     title: item.title ?? a.name ?? "Unknown",
     artist: item.artistName ?? a.artistName ?? "",
     album: item.albumName ?? a.albumName ?? "",
-    artwork: a.artwork?.url ?? item.artwork?.url ?? item.artworkURL,
+    artwork: item.href ? localArtUrl(item.href, 600) : (a.artwork?.url ?? item.artwork?.url ?? item.artworkURL),
     albumId: item.container?.type?.includes("album") ? item.container.id : undefined,
     explicit: a.contentRating === "explicit",
     bgColor: a.artwork?.bgColor ?? item.artwork?.bgColor,
@@ -1272,7 +1302,7 @@ export function nowPlayingResource(): Resource | undefined {
 
 export function initPlayer(m: MusicKitInstance): void {
   applyVolume(playerStore.get().volume);
-  setPlayContext(playerStore.get().context === "song" ? "other" : playerStore.get().context);
+  setContext(playerStore.get().context);
 
   playerStore.set({
     ready: true,
@@ -1441,7 +1471,8 @@ function listenTo(m: MusicKitInstance): void {
     // really the song: skip it like any other failure.
     const id = m.nowPlayingItem?.id ?? null;
     const repeatFail = !!lastResume && lastResume.id === id && Date.now() - lastResume.at < 30_000 && lastResume.count >= (tooSlow ? 1 : 2);
-    if (isNetworkError(event) && !repeatFail) {
+    const file = m.nowPlayingItem?.type === "local-songs"; // (the connection has nothing to do with it)
+    if (isNetworkError(event) && !repeatFail && !file) {
       void recoverFromNetworkError(m);
       return;
     }
@@ -1724,6 +1755,14 @@ async function restoreSessionInner(): Promise<void> {
   }
   if (userChangeAt !== changesBefore) return; // you started something meanwhile
   driveWithEngine(!playback().isPlaying);
+  if (s && !(onEngine() && filesOnEngine()) && s.items.some((t) => t.type === "local-songs")) {
+    // Only the engine can play a queue with local files in it.
+    const current = s.items[s.position];
+    const items = s.items.filter((t) => t.type !== "local-songs");
+    const at = items.indexOf(current);
+    s = { ...s, items, position: Math.max(0, at), time: at < 0 ? 0 : s.time };
+    if (!items.length) playerStore.set({ nowPlaying: null });
+  }
   const m = playback();
   // (Apple's page may have put its own last song in the queue; ours wins unless it's playing.)
   if (!s?.items?.length || m.isPlaying) return;

@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { PlayQueue } from "../src/ui/engine/queue.ts";
+import { PlayQueue, toItem } from "../src/ui/engine/queue.ts";
 import { RepeatMode, type Resource } from "../src/ui/musickit/types.ts";
 
 const song = (n: number): Resource => ({
@@ -104,4 +104,11 @@ test("12,000 songs: edits stay fast", () => {
   }
   assert.equal(q.length, 12_006);
   assert.ok(performance.now() - t < 2000, `${performance.now() - t} ms`);
+});
+
+test("a local file keeps its path in the queue; Apple songs have none", () => {
+  const file: Resource = { id: "local:x", type: "local-songs", href: "C:\\Music\\a.flac", attributes: { name: "A", playParams: { id: "local:x", kind: "local" } } };
+  assert.equal(toItem(file).href, file.href);
+  assert.equal(toItem(file).type, "local-songs");
+  assert.equal(toItem({ id: "1", type: "songs", href: "/v1/catalog/us/songs/1", attributes: {} }).href, undefined);
 });

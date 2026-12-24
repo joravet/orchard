@@ -20,6 +20,7 @@ export function toItem(r: Resource): MKMediaItem {
     playbackDuration: a.durationInMillis,
     isPlayable: true,
     attributes: a,
+    href: r.type === "local-songs" ? r.href : undefined,
   };
 }
 
