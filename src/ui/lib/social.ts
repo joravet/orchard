@@ -30,8 +30,12 @@ export type Friend = {
 
 /** Parts of the Friends page that can be missing on their own. */
 export type SocialPart = "following" | "followers" | "pending" | "listening";
-/** "signed": Apple only answers its own apps. "failed": an ordinary error, worth another try. */
-export type SocialGaps = Partial<Record<SocialPart, "signed" | "failed">>;
+/**
+ * "signed": Apple only answers its own apps. "failed": an ordinary error,
+ * worth another try. "unclear": Apple answered, but without a list (or with
+ * fewer people than it counts), so someone may be missing.
+ */
+export type SocialGaps = Partial<Record<SocialPart, "signed" | "failed" | "unclear">>;
 
 /** Apple's lists of people answer at most 50 at a time (more is a 400, code 40005). */
 export const SOCIAL_PAGE = 50;
@@ -49,22 +53,30 @@ export const gapOf = (err: unknown): "signed" | "failed" => (isSignatureRefusal(
 
 export type SocialGet = (path: string, params: Record<string, string>) => Promise<ApiPage | undefined>;
 
-/** Everyone in one of your lists, page by page. If a page fails, what came before it is kept along with the error. */
-export async function loadPeople(get: SocialGet, path: string): Promise<{ people: Friend[]; error?: unknown }> {
+/**
+ * Everyone in one of your lists, page by page. If a page fails, what came
+ * before it is kept along with the error. `unclear` says why the answer can't
+ * be trusted to be everyone; only a real empty list counts as "nobody".
+ */
+export async function loadPeople(get: SocialGet, path: string): Promise<{ people: Friend[]; error?: unknown; unclear?: string }> {
   const people = new Map<string, Friend>();
+  let total = 0;
   let at: { path: string; params: Record<string, string> } = { path, params: {} };
   try {
     for (let i = 0; i < MAX_PAGES; i++) {
       const page = await get(at.path, { ...at.params, limit: String(SOCIAL_PAGE) });
-      for (const r of page?.data ?? []) people.set(r.id, toFriend(r));
-      if (!page?.next) break;
+      if (!Array.isArray(page?.data)) return { people: [...people.values()], unclear: `no list in the answer (it has: ${Object.keys(page ?? {}).join(", ") || "nothing"})` };
+      total = Math.max(total, page.meta?.total ?? 0);
+      for (const r of page.data) people.set(r.id, toFriend(r));
+      if (!page.next) break;
       at = splitNext(page.next);
     }
   } catch (error) {
-    // Apple answers 404 for a list with nobody (left) in it.
-    if (isNotFound(error)) return { people: [...people.values()] };
+    // Could be a list with nobody in it, or one Orchard can't reach.
+    if (isNotFound(error)) return { people: [...people.values()], unclear: "404" };
     return { people: [...people.values()], error };
   }
+  if (people.size < total) return { people: [...people.values()], unclear: `${people.size} of ${total} people` };
   return { people: [...people.values()] };
 }
 
@@ -82,7 +94,11 @@ export async function loadMyProfile(get: SocialGet, opts: { skipPending?: boolea
   if (!r) return null;
   const gaps: SocialGaps = {};
   const list = async (part: SocialPart, path: string) => {
-    const { people, error } = await loadPeople(get, path);
+    const { people, error, unclear } = await loadPeople(get, path);
+    if (unclear) {
+      gaps[part] = "unclear";
+      console.warn(`[orchard] friends: ${path} gave an unclear answer: ${unclear}`);
+    }
     if (error !== undefined) {
       gaps[part] = gapOf(error);
       console.warn(`[orchard] friends: ${path} is ${gaps[part] === "signed" ? "only available to Apple's own apps" : "not loading"}`, error);
@@ -174,7 +190,8 @@ export function chunk<T>(items: T[], size = 100): T[][] {
 export function normalize<T>(body: T): T {
   const b = body as { data?: Resource[]; resources?: Record<string, Record<string, Resource>> };
   const map = b?.resources;
-  if (!map || typeof map !== "object") return body;
+  // No data at all stays that way: it isn't the same as an empty list.
+  if (!map || typeof map !== "object" || !Array.isArray(b.data)) return body;
   const seen = new Map<string, Resource>();
   const resolve = (r: Resource, depth: number): Resource => {
     const full = map[r.type]?.[r.id];
@@ -187,6 +204,6 @@ export function normalize<T>(body: T): T {
     out.relationships = Object.fromEntries(Object.entries(rels).map(([k, v]) => [k, v ? { ...v, data: (v.data ?? []).map((x) => resolve(x, depth + 1)) } : v]));
     return out;
   };
-  return { ...b, data: (b.data ?? []).map((r) => resolve(r, 0)) } as T;
+  return { ...b, data: b.data.map((r) => resolve(r, 0)) } as T;
 }
 

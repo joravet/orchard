@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { socialRefusal } from "../src/dev/social-rules.ts";
-import { chunk, collectProfiles, friendsListening, isSignatureRefusal, loadMyProfile, toFriend, type SocialGet } from "../src/ui/lib/social.ts";
+import { chunk, collectProfiles, friendsListening, isSignatureRefusal, loadMyProfile, loadPeople, normalize as resolveMap, toFriend, type SocialGet } from "../src/ui/lib/social.ts";
 import { apiError } from "../src/ui/lib/paging.ts";
 import type { Resource } from "../src/ui/musickit/types.ts";
 
@@ -132,11 +132,11 @@ test("loadMyProfile: a page that fails keeps what came before and says so", asyn
   assert.deepEqual(p?.gaps, { following: "failed", pending: "signed" });
 });
 
-test("loadMyProfile: a 404 list is empty, not a failure; you are always yourself", async (t) => {
+test("loadMyProfile: a 404 list is unclear, not nobody; you are always yourself", async (t) => {
   t.mock.method(console, "warn", () => {});
   const p = await loadMyProfile(account({ followees: 2, followers: 0 }, "followers@0", 404).get);
   assert.deepEqual(p?.followers, []);
-  assert.deepEqual(p?.gaps, { pending: "signed" });
+  assert.deepEqual(p?.gaps, { followers: "unclear", pending: "signed" });
   assert.equal(p?.me.followState, "self");
 });
 
@@ -147,4 +147,20 @@ test("loadMyProfile: skipPending doesn't ask again; a failing profile throws; no
   assert.ok(!asked.some((x) => x.startsWith("/pending")));
   await assert.rejects(loadMyProfile(account({ followees: 1, followers: 1 }, "profile@0").get), { status: 500 });
   assert.equal(await loadMyProfile(async () => ({ data: [] })), null);
+});
+
+test("loadPeople: only a real empty list means nobody", async () => {
+  const person = { id: "sp.1", type: "social-profiles" };
+  const ask = (body: unknown) => loadPeople(async () => resolveMap(body) as never, "/x");
+  assert.deepEqual(await ask({ data: [] }), { people: [] });
+  assert.ok((await ask({ meta: {} })).unclear);
+  assert.ok((await ask(undefined)).unclear);
+  // Someone in the resources map, but no list pointing at them.
+  assert.ok((await ask({ resources: { "social-profiles": { "sp.1": person } } })).unclear);
+  // Apple counts more people than it sent.
+  assert.ok((await ask({ data: [], meta: { total: 1 } })).unclear);
+  // A person without attributes still shows, under a stand-in name.
+  const bare = await ask({ data: [person], meta: { total: 1 } });
+  assert.deepEqual(bare.people.map((p) => p.name), ["Apple Music listener"]);
+  assert.equal(bare.unclear, undefined);
 });

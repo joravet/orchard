@@ -28,14 +28,16 @@ function GapNote({ gaps }: { gaps: SocialGaps }) {
     ["pending", "follow requests"],
     ["listening", "what friends are listening to"],
   ] as const;
-  const named = (why: "signed" | "failed") => new Intl.ListFormat("en", { type: "conjunction" }).format(parts.filter(([k]) => gaps[k] === why).map(([, label]) => label));
+  const named = (why: "signed" | "failed" | "unclear") => new Intl.ListFormat("en", { type: "conjunction" }).format(parts.filter(([k]) => gaps[k] === why).map(([, label]) => label));
   const signed = named("signed");
   const failed = named("failed");
-  if (!signed && !failed) return null;
+  const unclear = named("unclear");
+  if (!signed && !failed && !unclear) return null;
   return (
     <div className="friends-gaps muted" role="status">
       {signed && <p>Apple only shows {signed} in its own apps. Open Apple Music on your phone or Mac to see that.</p>}
       {failed && <p>Couldn't load {failed} just now. Refresh to try again.</p>}
+      {unclear && <p>Apple Music didn't give a clear answer about {unclear}, so someone may be missing here. The Apple Music app has the full list.</p>}
     </div>
   );
 }

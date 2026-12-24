@@ -431,6 +431,7 @@ function write(method: string, path: string, params: Record<string, unknown>, bo
 // --- Social profiles (Friends). Refuses what Apple refuses (see social-rules.ts). ---
 // window.__mockNoSocial = true: an account with no profile.
 // window.__mockSocialSignAll = true: every include needs a signature (worst case).
+// window.__mockSocialNoList = true: your lists answer without any data.
 // window.__mockSocialSigned = true: requests count as signed, so follow requests load.
 type MockProfile = { id: string; name: string; handle: string; isPrivate?: boolean; listening: Resource[]; shared: Resource[] };
 const socialPeople: MockProfile[] = [
@@ -476,6 +477,7 @@ function socialMock(method: string, path: string, params: Record<string, unknown
   }
   const byId = (id: string) => socialPeople.find((p) => p.id === id);
   const lists: Record<string, Set<string>> = { "/v1/me/social/profile/followees": socialFollowing, "/v1/me/social/profile/followers": socialFollowers, "/v1/me/social/profile/pending-followers": socialPending };
+  if (lists[path] && (window as unknown as { __mockSocialNoList?: boolean }).__mockSocialNoList) return { meta: {} };
   if (lists[path]) return { data: [...lists[path]].map((id) => personRes(byId(id)!, false, stateOf(id))) };
   if (path === "/v1/me/social/profile") {
     return {
