@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { addedCount, artistKey, indexPlaylist, pickSearchHit, scanDue, splitArtistNames, topArtists, voteArtist } from "../src/ui/lib/artists.ts";
+import { addedCount, artistKey, indexPlaylist, pickSearchHit, splitArtistNames, topArtists, voteArtist } from "../src/ui/lib/artists.ts";
 import type { Resource } from "../src/ui/musickit/types.ts";
 
 test("splitArtistNames handles features and lists", () => {
@@ -40,14 +40,15 @@ test("topArtists counts each artist on a song once, with features", () => {
   assert.ok(bands.includes("Mumford & Sons"));
 });
 
-test("scanDue: Fridays, catch-up after a week, not twice a day", () => {
-  const fri = new Date(2026, 9, 23, 10); // Fri Oct 23 2026
-  const thu = new Date(2026, 9, 22, 10);
-  assert.equal(scanDue(null, thu), true);
-  assert.equal(scanDue(new Date(2026, 9, 21).getTime(), thu), false);
-  assert.equal(scanDue(new Date(2026, 9, 21).getTime(), fri), true);
-  assert.equal(scanDue(new Date(2026, 9, 23, 8).getTime(), fri), false);
-  assert.equal(scanDue(new Date(2026, 9, 10).getTime(), thu), true);
+test("addedCount: titles in other scripts aren't all the same song", () => {
+  const jp = (name: string) => ({ id: name, type: "library-songs", attributes: { name, artistName: "Aimyon" } }) as Resource;
+  const idx = indexPlaylist([jp("マリーゴールド")]);
+  assert.equal(addedCount({ artistName: "Aimyon", tracks: [{ id: "1", name: "マリーゴールド" }, { id: "2", name: "裸の心" }] }, idx), 1);
+});
+
+test("voteArtist: one artist on every song wins under any spelling, a duo doesn't", () => {
+  assert.equal(voteArtist(artistKey("あいみょん"), [[{ id: "7", name: "Aimyon" }], [{ id: "7", name: "Aimyon" }]]), "7");
+  assert.equal(voteArtist("ab", [[{ id: "1", name: "A" }, { id: "2", name: "B" }], [{ id: "1", name: "A" }, { id: "2", name: "B" }]]), null);
 });
 
 test("addedCount matches by catalog id or by song name + artist", () => {

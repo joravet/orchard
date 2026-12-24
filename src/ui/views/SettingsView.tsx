@@ -95,7 +95,7 @@ function Row({ title, desc, children, disabled, stack }: { title: ReactNode; des
   );
 }
 
-function Switch({ on, onChange, disabled, label }: { on: boolean; onChange: (v: boolean) => void; disabled?: boolean; label: string }) {
+export function Switch({ on, onChange, disabled, label }: { on: boolean; onChange: (v: boolean) => void; disabled?: boolean; label: string }) {
   return (
     <button
       className={`switch ${on ? "on" : ""}`}

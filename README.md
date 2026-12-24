@@ -41,7 +41,7 @@ Orchard loads Apple's web player, hides its interface, and draws its own React U
 - **Load and shuffle playlists in the app.** Apple's API returns 100 songs at a time. Orchard loads every page, drops unavailable songs, and checks the count against Apple's total, so a partial response is never saved as a complete playlist.
 - **Recover from playback failures.** Watchdogs skip broken tracks, advance when a song ends without moving on, and resume after the connection drops.
 - **Limit requests.** At most eight run at once, and background work always waits behind the page you're viewing.
-- **Crossfade with a second player.** MusicKit plays one song at a time, so a hidden second player takes over the end of the old song. Orchard lines the two up by comparing their audio, and falls back to a simple fade if it can't. This is still experimental.
+- **Two players that take turns.** MusicKit plays one song at a time, so Orchard keeps its own queue and alternates two players: one plays while the other gets the next song ready. That allows real crossfades, with DJ-style transitions where only one song has the bass at a time.
 
 ## Try the UI without an Apple account
 

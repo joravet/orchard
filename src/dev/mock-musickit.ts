@@ -282,6 +282,9 @@ function catalogGet(path: string, params: Record<string, unknown>): ApiPage | un
       },
     };
   }
+  if ((m = path.match(/^\/v1\/catalog\/(\w+)\/artists$/)) && params.ids && params.views) {
+    return { data: String(params.ids).split(",").flatMap((id) => catalogGet(`/v1/catalog/${m![1]}/artists/${id}`, { views: params.views })?.data ?? []) };
+  }
   if ((m = path.match(/^\/v1\/catalog\/\w+\/artists\/(\d+)$/))) {
     const artist = catArtists.find((a) => a.id === m![1]);
     if (!artist) throw Object.assign(new Error("404"), { status: 404 });

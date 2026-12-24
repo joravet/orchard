@@ -35,8 +35,10 @@ import { useStore } from "../state/store";
 import { MediaCard, Shelf } from "../components/MediaCard";
 import { Close, Play, PlusCircle, Refresh } from "../components/icons";
 import { PageTitle } from "./common";
+import { Switch } from "./SettingsView";
 
-const DAYS = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
+const EVERY = [2, 4, 8, 12, 24];
+const everyLabel = (h: number) => (h === 24 ? "Once a day" : `Every ${h} hours`);
 
 export function NewView() {
   const rel = useStore(releasesStore);
@@ -87,7 +89,7 @@ function ReleaseSettings() {
     return (
       <div className="release-summary muted small">
         Watching artists with {config.minSongs}+ songs in <b>{current?.attributes?.name ?? "your playlist"}</b>
-        {artistCount ? ` (${artistCount} artists)` : ""} · checks every {DAYS[config.day]}
+        {artistCount ? ` (${artistCount} artists)` : ""} · checks {everyLabel(config.everyHours).toLowerCase()}
         {lastRun ? ` · last checked ${new Date(lastRun).toLocaleString(undefined, { weekday: "short", hour: "numeric", minute: "2-digit" })}` : ""} ·{" "}
         <button className="link accent" onClick={() => setEditing(true)}>
           Change
@@ -99,8 +101,8 @@ function ReleaseSettings() {
   return (
     <div className="release-setup">
       <p className="muted">
-        Pick your main playlist. Every week Orchard checks every artist with enough songs in it and lists anything new
-        they've released.
+        Pick your main playlist. While Orchard is open (or in the tray), it checks every artist with enough songs in it
+        and lists anything new they're on.
       </p>
       <div className="release-form">
         <div className="field">
@@ -119,8 +121,12 @@ function ReleaseSettings() {
           <span>songs</span>
         </label>
         <div className="field">
-          <span>Check every</span>
-          <Select ariaLabel="Check every" value={config.day} options={DAYS.map((d, i) => ({ value: i, label: d }))} onChange={(day) => setReleaseConfig({ day })} />
+          <span>Check</span>
+          <Select ariaLabel="How often to check" value={config.everyHours} options={EVERY.map((h) => ({ value: h, label: everyLabel(h) }))} onChange={(everyHours) => setReleaseConfig({ everyHours })} />
+        </div>
+        <div className="field">
+          <span>Include guest features</span>
+          <Switch on={config.guests} onChange={(guests) => setReleaseConfig({ guests })} label="Include guest features" />
         </div>
         <button
           className="btn btn-primary small-btn"
@@ -226,7 +232,7 @@ function ReleaseCard({ r, isNew, index, playlistName }: { r: Release; isNew: boo
   const n = index ? addedCount(r, index) : null;
   const total = r.tracks?.length ?? 0;
   const status = n === null || !total ? null : n === total ? "added" : n > 0 ? "partial" : null;
-  const kind = r.isSingle ? "Single" : r.trackCount && r.trackCount < 7 ? "EP" : "Album";
+  const kind = r.isSong ? "Song" : r.isSingle ? "Single" : r.trackCount && r.trackCount < 7 ? "EP" : "Album";
   const date = new Date(r.releaseDate + "T12:00:00").toLocaleDateString(undefined, { month: "short", day: "numeric" });
 
   const songs = async () => {
@@ -270,8 +276,8 @@ function ReleaseCard({ r, isNew, index, playlistName }: { r: Release; isNew: boo
 function toResource(r: Release): Resource {
   return {
     id: r.id,
-    type: "albums",
-    attributes: { name: r.name, artistName: r.artistName, releaseDate: r.releaseDate, artwork: r.artwork ? { url: r.artwork } : undefined, isSingle: r.isSingle },
+    type: r.isSong ? "songs" : "albums",
+    attributes: { ...(r.isSong ? { playParams: { id: r.id, kind: "song" } } : {}), name: r.name, artistName: r.artistName, releaseDate: r.releaseDate, artwork: r.artwork ? { url: r.artwork } : undefined, isSingle: r.isSingle },
   };
 }
 

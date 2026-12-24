@@ -61,6 +61,8 @@ export function topArtists(tracks: Resource[], minSongs: number): TopArtist[] {
  * Pick the catalog artist for a name from the artists credited on your own
  * songs: the id that shows up most often under that name wins. Returns null
  * when none of the songs name it (e.g. a credit that isn't a real artist).
+ * If every song is by the same single artist, that's the one, whatever the
+ * spelling (あいみょん is "Aimyon" in some countries).
  */
 export function voteArtist(key: string, songArtists: { id: string; name?: string }[][]): string | null {
   const votes = new Map<string, number>();
@@ -72,7 +74,10 @@ export function voteArtist(key: string, songArtists: { id: string; name?: string
   let best: string | null = null;
   let most = 0;
   for (const [id, n] of votes) if (n > most) [best, most] = [id, n];
-  return best;
+  if (best) return best;
+  const only = songArtists.filter((x) => x.length);
+  const id = only[0]?.[0].id;
+  return only.length >= 2 && only.every((x) => x.length === 1 && x[0].id === id) ? id : null;
 }
 
 /** "The Night Ferries" sorts under N. */
@@ -113,26 +118,20 @@ export function isoDay(d: Date): string {
   return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}`;
 }
 
-/** Is a scheduled scan due? Fridays (or `day`), or if the last one is over a week old. */
-export function scanDue(lastRun: number | null, now: Date, day = 5): boolean {
-  if (lastRun == null) return true;
-  const weekMs = 7 * 24 * 3600 * 1000;
-  if (now.getTime() - lastRun >= weekMs) return true;
-  if (now.getDay() !== day) return false;
-  const startOfToday = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
-  return lastRun < startOfToday;
-}
-
 // --- matching a release's songs against a playlist ---------------------------------
 
-const norm = (s: string | undefined) =>
-  (s ?? "")
-    .toLowerCase()
+/** Any script counts (Japanese titles used to come out empty, so they all looked like the same song). */
+const norm = (s: string | undefined) => {
+  const lower = (s ?? "").toLowerCase().trim();
+  const bare = lower
     .normalize("NFKD")
     .replace(/[\u0300-\u036f]/g, "")
+    .normalize("NFC")
     .replace(/\s*[([](feat|ft|with)\.?[^)\]]*[)\]]/g, "")
-    .replace(/[^a-z0-9]+/g, " ")
+    .replace(/[^\p{L}\p{N}\p{M}]+/gu, " ")
     .trim();
+  return bare || lower;
+};
 
 export type PlaylistIndex = { ids: Set<string>; names: Set<string> };
 

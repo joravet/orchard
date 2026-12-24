@@ -240,6 +240,6 @@ function ContinueTile() {
   );
 }
 
-function releaseResource(r: { id: string; name: string; artistName: string; artwork?: string; releaseDate: string; isSingle?: boolean }): Resource {
-  return { id: r.id, type: "albums", attributes: { name: r.name, artistName: r.artistName, artwork: r.artwork ? { url: r.artwork } : undefined, releaseDate: r.releaseDate, isSingle: r.isSingle } };
+function releaseResource(r: { id: string; name: string; artistName: string; artwork?: string; releaseDate: string; isSingle?: boolean; isSong?: boolean }): Resource {
+  return { id: r.id, type: r.isSong ? "songs" : "albums", attributes: { ...(r.isSong ? { playParams: { id: r.id, kind: "song" } } : {}), name: r.name, artistName: r.artistName, artwork: r.artwork ? { url: r.artwork } : undefined, releaseDate: r.releaseDate, isSingle: r.isSingle } };
 }
