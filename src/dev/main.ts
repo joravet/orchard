@@ -130,4 +130,26 @@ document.addEventListener("keydown", (e) => {
   }
 });
 
+// What really comes out of the audio engine: window.__mockOut is an analyser on
+// its output. localStorage "mock.mute" = "1" keeps the speakers silent.
+{
+  const connect = AudioNode.prototype.connect as (...a: unknown[]) => unknown;
+  AudioNode.prototype.connect = function (this: AudioNode, to: AudioNode, ...rest: unknown[]) {
+    if (!(to instanceof AudioDestinationNode)) return connect.call(this, to, ...rest);
+    const tap = this.context.createAnalyser();
+    tap.fftSize = 8192;
+    tap.smoothingTimeConstant = 0;
+    connect.call(this, tap);
+    (window as unknown as { __mockOut?: AnalyserNode }).__mockOut = tap;
+    const speaker = this.context.createGain();
+    speaker.gain.value = localStorage.getItem("mock.mute") === "1" ? 0 : 1;
+    connect.call(tap, speaker);
+    return connect.call(speaker, to);
+  } as AudioNode["connect"];
+}
+
+// The two-player engine's stand-in players (localStorage "orchard.engine.twoPlayers" = "false": the old player).
+const { createMockSongPlayer } = await import("./mock-song-player");
+(window as unknown as { __orchardMockSongPlayer: unknown }).__orchardMockSongPlayer = createMockSongPlayer;
+
 await import("../ui/index");

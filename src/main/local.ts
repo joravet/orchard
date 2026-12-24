@@ -6,14 +6,29 @@
  *   - "Import to Apple Music": copy files into Apple Music's auto-add folder
  *   - .lrc sidecar lyrics, show in Explorer
  */
-import { app, dialog, ipcMain, nativeImage, net, protocol, shell, type BrowserWindow, type Session } from "electron";
+import { app, dialog, ipcMain, nativeImage, protocol, shell, type BrowserWindow, type Session } from "electron";
 import fs from "node:fs";
 import fsp from "node:fs/promises";
 import path from "node:path";
-import { pathToFileURL } from "node:url";
+import { Readable } from "node:stream";
+import { parseRange } from "./range";
 
 export const LOCAL_SCHEME = "orchard-local";
 export const AUDIO_EXT = new Set([".mp3", ".m4a", ".aac", ".flac", ".wav", ".ogg", ".oga", ".opus", ".webm", ".alac", ".aif", ".aiff"]);
+const AUDIO_TYPES: Record<string, string> = {
+  ".mp3": "audio/mpeg",
+  ".m4a": "audio/mp4",
+  ".alac": "audio/mp4",
+  ".aac": "audio/aac",
+  ".flac": "audio/flac",
+  ".wav": "audio/wav",
+  ".ogg": "audio/ogg",
+  ".oga": "audio/ogg",
+  ".opus": "audio/ogg",
+  ".webm": "audio/webm",
+  ".aif": "audio/aiff",
+  ".aiff": "audio/aiff",
+};
 /** Formats Chromium can decode (ALAC and AIFF can't be played here; import those to Apple Music). */
 const PLAYABLE_CODECS = /mp3|mpeg|aac|mp4a|flac|pcm|wav|vorbis|opus/i;
 
@@ -253,13 +268,28 @@ export function setupLocalFiles(ses: Session, getWindow: () => BrowserWindow | n
         ? new Response(new Uint8Array(img), { headers: { "content-type": "image/jpeg", "cache-control": "max-age=86400", "access-control-allow-origin": "*" } })
         : new Response("No cover", { status: 404 });
     }
-    // Audio: let Chromium's file loader handle Range requests (seeking). The
-    // CORS header lets Orchard's audio engine (Web Audio) process the sound.
-    const res = await net.fetch(pathToFileURL(file).toString(), { headers: req.headers });
-    const headers = new Headers(res.headers);
-    headers.set("access-control-allow-origin", "*");
-    headers.set("accept-ranges", "bytes");
-    return new Response(res.body, { status: res.status, statusText: res.statusText, headers });
+    // Audio. A part of the file must say which part it is (206 + Content-Range),
+    // or Chromium can't seek: it starts over at 0:00. (net.fetch of a file://
+    // address sends the part without saying so.) The CORS header lets Orchard's
+    // audio engine (Web Audio) process the sound.
+    let size: number;
+    try {
+      size = (await fsp.stat(file)).size;
+    } catch {
+      return new Response("Not found", { status: 404, headers: { "access-control-allow-origin": "*" } });
+    }
+    const headers: Record<string, string> = {
+      "access-control-allow-origin": "*",
+      "accept-ranges": "bytes",
+      "content-type": AUDIO_TYPES[path.extname(file).toLowerCase()] ?? "application/octet-stream",
+    };
+    const range = parseRange(req.headers.get("range"), size);
+    if (range === "invalid") return new Response(null, { status: 416, headers: { ...headers, "content-range": `bytes */${size}` } });
+    const { start, end } = range ?? { start: 0, end: size - 1 };
+    headers["content-length"] = String(end - start + 1);
+    if (range) headers["content-range"] = `bytes ${start}-${end}/${size}`;
+    const body = size ? (Readable.toWeb(fs.createReadStream(file, { start, end })) as ReadableStream<Uint8Array>) : null;
+    return new Response(body, { status: range ? 206 : 200, headers });
   });
 
   ipcMain.handle("orchard:local:folders", () => folders);

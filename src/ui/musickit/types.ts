@@ -86,6 +86,8 @@ export interface MKMediaItem {
   isPlayable?: boolean;
   attributes?: ResourceAttributes;
   container?: { id?: string; type?: string; name?: string };
+  /** Local files (Orchard's own queue): the path. */
+  href?: string;
 }
 
 export interface MKQueue {

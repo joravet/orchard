@@ -23,13 +23,14 @@ import {
   dbToGain,
   eqPreamp,
   integratedLoudness,
-  normalizationGain,
   volumeCurve,
 } from "../lib/loudness";
 import { knownMediaElements, mediaElementListeners, outputStore } from "./output";
 import { appleDeck, deckIds, fileDeck, onDeckElement, type Deck, type DeckSource } from "./deck";
 import { ALIGN_TOLERANCE, COARSE_LIMIT, MEASURE_RANGE, PREP_SECONDS, SWAP_SECONDS, canStartPrepare, measureLag, nextLead, speedCorrection, tailFadeSeconds } from "../lib/crossfade";
 import { cacheGet, cacheSet } from "../lib/cache";
+import { airCurve, bassCurve, blendLoudness, flatRamp, levelAt, nextRamp, normDb, type Ramp } from "../engine/levels";
+import type { SlotId } from "../engine/types";
 import { createStore, loadSetting, saveSetting } from "./store";
 
 export type AudioSettings = {
@@ -49,6 +50,8 @@ export type AudioSettings = {
   trimSilence: boolean;
   /** Overlap the songs (a second player plays the old song's ending while the next one starts). Off = fade out, then fade in. */
   overlap: boolean;
+  /** Overlapping songs swap their bass and the old one thins out, instead of only fading. */
+  djMix: boolean;
   /** Headphone crossfeed (0 = off, 1 = strong). */
   crossfeed: number;
   /** Headphone correction (AutoEQ parametric profile). */
@@ -76,6 +79,7 @@ const DEFAULTS: AudioSettings = {
   fadeCurve: "smooth",
   trimSilence: true,
   overlap: true,
+  djMix: true,
   crossfeed: 0,
   correctionOn: false,
   correction: null,
@@ -117,10 +121,10 @@ export function streamName(type: string | null): string {
   return type;
 }
 
-/** Watch which audio format MusicKit feeds into Media Source Extensions. */
-function watchStreamFormat(): void {
+/** Watch which audio format MusicKit feeds into Media Source Extensions (in the page, or a player frame). */
+export function watchStreamFormat(win: Window & typeof globalThis = window): void {
   try {
-    const proto = MediaSource.prototype as MediaSource & { __orchardWatched?: boolean };
+    const proto = win.MediaSource.prototype as MediaSource & { __orchardWatched?: boolean };
     if (proto.__orchardWatched) return;
     proto.__orchardWatched = true;
     const add = proto.addSourceBuffer;
@@ -349,7 +353,7 @@ export function enginePeak(): number {
   if (!graph) return -1;
   const buf = new Float32Array(2048);
   let peak = 0;
-  for (const m of graph.meters) {
+  for (const m of [...graph.meters, ...(slots?.a.meters ?? []), ...(slots?.b.meters ?? [])]) {
     m.getFloatTimeDomainData(buf);
     for (const v of buf) peak = Math.max(peak, Math.abs(v));
   }
@@ -379,7 +383,7 @@ function apply(patch: Partial<AudioSettings>): void {
   }
   if ("quality" in patch) applyQuality();
   if ("curve" in patch) applyVolume();
-  if ("speed" in patch || "keepPitch" in patch || "speedControl" in patch) knownMediaElements().forEach(applyElementSettings);
+  if ("speed" in patch || "keepPitch" in patch || "speedControl" in patch) [...knownMediaElements(), ...slotElements].forEach(applyElementSettings);
   if (!graph) return;
   if ("eqOn" in patch || "eqGains" in patch || "eqPreset" in patch) applyEq();
   if ("correctionOn" in patch || "correction" in patch) applyCorrection();
@@ -448,13 +452,29 @@ export function applyVolume(v: number = sliderVolume): void {
   }
 }
 
-export function applyQuality(): void {
+/** The player frames' MusicKits, so a quality change reaches them too. */
+const playerKits = new Set<object>();
+
+function setBitrate(target: object): void {
+  const kit = (globalThis as unknown as { MusicKit?: { PlaybackBitrate?: { HIGH: number; STANDARD: number } } }).MusicKit;
+  const high = kit?.PlaybackBitrate?.HIGH ?? 256;
+  const std = kit?.PlaybackBitrate?.STANDARD ?? 64;
+  (target as { bitrate?: number }).bitrate = audioStore.get().settings.quality === "high" ? high : std;
+}
+
+export function applyKitQuality(kit: object): void {
+  playerKits.add(kit);
   try {
-    const m = mk() as unknown as { bitrate?: number };
-    const kit = (globalThis as unknown as { MusicKit?: { PlaybackBitrate?: { HIGH: number; STANDARD: number } } }).MusicKit;
-    const high = kit?.PlaybackBitrate?.HIGH ?? 256;
-    const std = kit?.PlaybackBitrate?.STANDARD ?? 64;
-    m.bitrate = audioStore.get().settings.quality === "high" ? high : std;
+    setBitrate(kit);
+  } catch (err) {
+    console.warn("[orchard] couldn't set a player's bitrate", err);
+  }
+}
+
+export function applyQuality(): void {
+  playerKits.forEach(applyKitQuality);
+  try {
+    setBitrate(mk());
   } catch (err) {
     console.warn("[orchard] couldn't set bitrate", err);
   }
@@ -524,6 +544,16 @@ function loadLoudness(): void {
         }
       });
     }
+    // The players' songs may be in there.
+    if (slots) {
+      for (const s of [slots.a, slots.b]) {
+        const v = s.song ? loudnessCache.get(s.song) : undefined;
+        if (v !== undefined && s.loudness === null) {
+          s.loudness = s.prior = v;
+          applySlotNorm(s, 0.3);
+        }
+      }
+    }
     // The song that's already playing may be in there.
     const known = songId ? loudnessCache.get(songId) : undefined;
     if (known !== undefined && audioStore.get().loudness === null) {
@@ -556,6 +586,7 @@ function rememberLoudness(): void {
 
 /** New song: start from its remembered loudness, or the last song's gain. */
 export function onTrackChange(id: string | null): void {
+  if (engineDriven) return; // the Mixer is told per player (slotSetSong)
   // MusicKit can report the same song as "changed" again (metadata filling in);
   // treating that as a new song cancelled a fade in progress. A song that
   // restarts after fading out (repeat one) still gets its fade-in.
@@ -577,8 +608,12 @@ export function onTrackChange(id: string | null): void {
 
 function applyNorm(tau: number): void {
   if (!graph) return;
+  if (engineDriven) {
+    if (slots) [slots.a, slots.b].forEach((slot) => applySlotNorm(slot, tau));
+    return;
+  }
   const s = audioStore.get();
-  const db = s.settings.normalize ? (s.loudness !== null ? normalizationGain(s.settings.target, s.loudness) : carryDb) : 0;
+  const db = normDb(s.settings.normalize, s.settings.target, s.loudness, carryDb);
   if (s.loudness !== null) carryDb = db;
   audioStore.set({ gainDb: Math.round(db * 10) / 10 });
   graph.norm.gain.setTargetAtTime(dbToGain(db), now(), Math.max(0.01, tau));
@@ -592,7 +627,7 @@ function startMeter(): void {
   let tick = 0;
   meterTimer = setInterval(() => {
     const g = graph;
-    if (!g) return;
+    if (!g || engineDriven) return; // the players have their own meter loop
     let playing = false;
     playing = transport.isPlaying();
     if (!playing || g.ctx.state !== "running") {
@@ -626,9 +661,7 @@ function startMeter(): void {
       if (measured !== null) {
         // Blend with what we remembered so the gain doesn't jump around early on.
         const remembered = songId ? loudnessCache.get(songId) : undefined;
-        const weight = Math.min(1, blocks.length / 300);
-        const value = remembered !== undefined ? remembered * (1 - weight) + measured * weight : measured;
-        audioStore.set({ loudness: Math.round(value * 10) / 10 });
+        audioStore.set({ loudness: blendLoudness(remembered, measured, blocks.length) });
         applyNorm(remembered !== undefined ? 3 : 1.5);
       }
       if (Date.now() - lastSaved > 15_000) {
@@ -822,7 +855,7 @@ function fadesHere(): boolean {
  * meter loop, so they can't be missed if that loop isn't running.
  */
 export function onTime(_time: number, _duration: number): void {
-  if (graph && transport === appleTransport) transitionTick();
+  if (graph && !engineDriven && transport === appleTransport) transitionTick();
 }
 
 let advancedFor: string | null = null;
@@ -1192,6 +1225,7 @@ void PREP_SECONDS; // (documented in lib/crossfade.ts; canStartPrepare uses it)
 
 /** Fade out quickly (for pause/skip); resolves when silent. */
 export function fadeOutQuick(ms = 180): Promise<void> {
+  if (engineDriven) return Promise.resolve(); // the Conductor does its own fades
   // You paused or skipped: the second player stops too (and doesn't start again while the pause fade runs).
   xf.holdUntil = Date.now() + ms + 800;
   if (xf.phase === "mixing") endOverlap(ms);
@@ -1211,7 +1245,7 @@ export function fadeOutQuick(ms = 180): Promise<void> {
  * anything still faded out from a pause comes back.
  */
 export function ensureAudible(): void {
-  if (!graph || fadingOut) return;
+  if (!graph || fadingOut || engineDriven) return;
   if (fadeInPending) return startFadeIn();
   if (now() < fadeInUntil) return;
   if (graph.fade.gain.value < 0.5) fadeBack();
@@ -1219,7 +1253,7 @@ export function ensureAudible(): void {
 
 /** Bring the sound back after a quick fade (resume). */
 export function fadeBack(ms = 220): void {
-  if (!graph) return;
+  if (!graph || engineDriven) return;
   // Resumed while a new song was still waiting for its fade-in: fade it in now.
   if (fadeInPending) return startFadeIn();
   if (graph.fade.gain.value >= 0.5) return;
@@ -1227,6 +1261,352 @@ export function fadeBack(ms = 220): void {
   graph.fade.gain.cancelScheduledValues(t);
   graph.fade.gain.setValueAtTime(0.0001, t);
   graph.fade.gain.exponentialRampToValueAtTime(1, t + ms / 1000);
+}
+
+// ---------------------------------------------------------------------------
+// The two-player engine: a level and a loudness gain for each player
+// ---------------------------------------------------------------------------
+//
+//   player a ─► input ─┬─► normalize ─► fade ─┬─► correction ─► … (as above)
+//   player b ─► …      └─► K-weighting ─► meters
+//
+// The Conductor (engine/) decides what plays and fades; engine/mixer.ts is its
+// way in. The nodes are only made once the engine is used.
+
+type Slot = {
+  input: GainNode;
+  norm: GainNode;
+  /** DJ-style transitions; flat the rest of the time. */
+  bass: BiquadFilterNode;
+  air: BiquadFilterNode;
+  fade: GainNode;
+  meters: AnalyserNode[];
+  elements: Set<HTMLMediaElement>;
+  /** Only this element may be heard (a local file is playing; MusicKit's own may still be winding down). */
+  solo: HTMLMediaElement | null;
+  ramp: Ramp;
+  song: string | null;
+  loudness: number | null;
+  /** What was remembered for this song when it arrived. */
+  prior: number | undefined;
+  /** 400 ms blocks of this song only, heard while the slot was audible. */
+  blocks: number[];
+  subBlocks: number[];
+  /** The last 400 ms, heard or not (trailing-silence checks). */
+  recent: number[];
+};
+
+let slots: Record<SlotId, Slot> | null = null;
+let liveSlot: SlotId = "a";
+let engineDriven = false;
+/** Elements of the player frames (the page's media hooks don't see them). */
+const slotElements = new Set<HTMLMediaElement>();
+
+const AIR_OPEN = 20_000;
+
+function buildSlot(g: Graph): Slot {
+  const { ctx } = g;
+  const input = ctx.createGain();
+  const norm = ctx.createGain();
+  const fade = ctx.createGain();
+  fade.gain.value = 0; // silent until the Conductor fades it up
+  const bass = ctx.createBiquadFilter();
+  bass.type = "lowshelf";
+  bass.frequency.value = 180;
+  bass.gain.value = 0;
+  const air = ctx.createBiquadFilter();
+  air.type = "lowpass";
+  air.Q.value = -3; // (dB) no bump at the cutoff
+  air.frequency.value = AIR_OPEN;
+  input.connect(norm);
+  norm.connect(bass); // (the low-pass joins in only while a song is leaving)
+  bass.connect(fade);
+  fade.connect(g.corrGain);
+  // K-weighting, as for the main meters.
+  const hp = ctx.createBiquadFilter();
+  hp.type = "highpass";
+  hp.frequency.value = 38;
+  hp.Q.value = 0.5;
+  const shelf = ctx.createBiquadFilter();
+  shelf.type = "highshelf";
+  shelf.frequency.value = 1681;
+  shelf.gain.value = 4;
+  const split = ctx.createChannelSplitter(2);
+  const meters = [ctx.createAnalyser(), ctx.createAnalyser()];
+  meters.forEach((m) => (m.fftSize = 8192));
+  input.connect(hp);
+  hp.connect(shelf);
+  shelf.connect(split);
+  split.connect(meters[0], 0);
+  split.connect(meters[1], 1);
+  return { input, norm, bass, air, fade, meters, elements: new Set(), solo: null, ramp: flatRamp(0), song: null, loudness: null, prior: undefined, blocks: [], subBlocks: [], recent: [] };
+}
+
+/** The players' nodes, or null when Orchard Audio is off or can't run. */
+export function startSlots(): boolean {
+  const s = audioStore.get();
+  if (!s.settings.engine || s.reason) return false;
+  const g = ensureGraph();
+  if (!g) return false;
+  slots ??= { a: buildSlot(g), b: buildSlot(g) };
+  return true;
+}
+
+export function resumeEngine(): void {
+  void graph?.ctx.resume();
+}
+
+const applySolo = (slot: Slot) => slot.elements.forEach((e) => (e.muted = !!slot.solo && e !== slot.solo));
+/** Let only this element of the slot be heard; null: all of them. */
+export function slotSolo(id: SlotId, el: HTMLMediaElement | null): void {
+  if (!slots) return;
+  slots[id].solo = el;
+  applySolo(slots[id]);
+}
+
+/** A player frame's media element, before it makes a sound. False: it can't go through the engine. */
+export function connectSlotElement(id: SlotId, el: HTMLMediaElement): boolean {
+  applyElementSettings(el);
+  resumeEngine();
+  if (slots?.[id].elements.has(el)) {
+    applySolo(slots[id]);
+    return true;
+  }
+  if (!startSlots() || !graph || !slots) return false;
+  const slot = slots[id];
+  try {
+    graph.ctx.createMediaElementSource(el).connect(slot.input);
+  } catch (err) {
+    console.warn("[orchard] couldn't route a player through the engine", err);
+    return false;
+  }
+  slot.elements.add(el);
+  slotElements.add(el);
+  applySolo(slot);
+  connected.add(el);
+  el.volume = 1;
+  audioStore.set({ status: "active" });
+  applyVolume();
+  watchForSilence(el, () => slot.song);
+  el.addEventListener("play", () => {
+    resumeEngine();
+    applyElementSettings(el); // loading a new source resets the speed
+    startSlotMeter();
+  });
+  el.addEventListener("loadedmetadata", () => applyElementSettings(el));
+  return true;
+}
+
+function applySlotNorm(slot: Slot, tau: number): void {
+  const s = audioStore.get().settings;
+  const db = normDb(s.normalize, s.target, slot.loudness, carryDb);
+  const t = now();
+  const gain = slot.norm.gain;
+  gain.cancelScheduledValues(t);
+  // Unheard: take the value at once. Heard: move there smoothly.
+  if (tau <= 0 || levelAt(slot.ramp, t) <= 0) gain.setValueAtTime(dbToGain(db), t);
+  else gain.setTargetAtTime(dbToGain(db), t, Math.max(0.01, tau));
+  if (engineDriven && slots && slot === slots[liveSlot]) {
+    if (slot.loudness !== null) carryDb = db;
+    audioStore.set({ loudness: slot.loudness, gainDb: Math.round(db * 10) / 10 });
+  }
+}
+
+/** Is the low-pass in the path? (Even wide open it isn't quite neutral, so it's taken out when it's not needed.) */
+function routeAir(slot: Slot, on: boolean): void {
+  slot.bass.disconnect();
+  slot.air.disconnect();
+  if (on) slot.bass.connect(slot.air).connect(slot.fade);
+  else slot.bass.connect(slot.fade);
+}
+
+/** The tone side of a crossfade, along with its fade. Any other fade to a level puts the tone back. */
+function slotTone(slot: Slot, to: number, seconds: number, mix: boolean, t: number): void {
+  const { bass, air } = slot;
+  const dj = mix && seconds >= 2 && audioStore.get().settings.djMix;
+  if (!dj && to <= 0 && seconds > 0) return; // cut short while leaving: carry on as it sounds now, just go sooner
+  const gain = bass.gain.value;
+  bass.gain.cancelScheduledValues(0);
+  air.frequency.cancelScheduledValues(0);
+  if (dj) {
+    routeAir(slot, to <= 0);
+    try {
+      bass.gain.setValueCurveAtTime(bassCurve(to <= 0), t, seconds);
+      if (to <= 0) air.frequency.setValueCurveAtTime(airCurve(), t, seconds);
+      return;
+    } catch {
+      bass.gain.cancelScheduledValues(0);
+    }
+  }
+  routeAir(slot, false);
+  air.frequency.setValueAtTime(AIR_OPEN, t);
+  if (Math.abs(gain) < 0.01 || seconds <= 0 || slotSilent(slot, t)) return void bass.gain.setValueAtTime(0, t);
+  bass.gain.setValueAtTime(gain, t);
+  bass.gain.linearRampToValueAtTime(0, t + Math.max(0.1, seconds));
+}
+const slotSilent = (slot: Slot, t: number) => levelAt(slot.ramp, t) <= 0;
+
+export function slotFade(id: SlotId, to: number, seconds: number, mix = false): void {
+  if (!graph || !slots) return;
+  const slot = slots[id];
+  if (to > 0) resumeEngine();
+  const t = now();
+  // An unmeasured song about to be heard takes the gain carried over as of now.
+  if (to > 0 && slot.loudness === null && levelAt(slot.ramp, t) <= 0) applySlotNorm(slot, 0);
+  const ramp = nextRamp(slot.ramp, audioStore.get().settings.fadeCurve, to, seconds, t, mix);
+  slotTone(slot, to, seconds, mix, t);
+  slot.ramp = ramp;
+  const gain = slot.fade.gain;
+  // Everything goes: a new curve may not overlap an old one. We know where we are, so nothing jumps.
+  gain.cancelScheduledValues(0);
+  if (!ramp.dur) return void gain.setValueAtTime(ramp.curve[0], t);
+  try {
+    gain.setValueCurveAtTime(ramp.curve, t, ramp.dur);
+  } catch {
+    gain.setValueAtTime(ramp.curve[0], t);
+    gain.linearRampToValueAtTime(ramp.curve[ramp.curve.length - 1], t + ramp.dur);
+  }
+}
+
+export function slotLevel(id: SlotId): number {
+  return slots ? levelAt(slots[id].ramp, now()) : 0;
+}
+
+function rememberSlot(slot: Slot): void {
+  if (!slot.song || slot.loudness === null || slot.blocks.length < 50) return;
+  touchLoudness(slot.song, slot.loudness);
+  loudnessDirty = true;
+  saveLoudness();
+}
+
+export function slotSetSong(id: SlotId, song: string | null): void {
+  if (!slots) return;
+  const slot = slots[id];
+  if (song && song === slot.song) return;
+  rememberSlot(slot);
+  const known = song ? loudnessCache.get(song) : undefined;
+  if (song && known !== undefined) {
+    touchLoudness(song, known);
+    loudnessDirty = true;
+  }
+  slot.song = song;
+  slot.loudness = known ?? null;
+  slot.prior = known;
+  slot.blocks = [];
+  slot.subBlocks = [];
+  slot.recent = [];
+  applySlotNorm(slot, 0.3);
+}
+
+export function slotSetLive(id: SlotId): void {
+  liveSlot = id;
+  if (slots) applySlotNorm(slots[id], 0.5);
+}
+
+const slotPlaying = (slot: Slot) => [...slot.elements].find((e) => !e.paused && !e.ended) ?? null;
+
+export function slotLoudnessNow(id: SlotId): number | null {
+  const slot = slots?.[id];
+  if (!slot || slot.recent.length < 4 || !slotPlaying(slot)) return null;
+  return blockLoudness(slot.recent.reduce((a, b) => a + b, 0) / slot.recent.length);
+}
+
+let slotTimer: ReturnType<typeof setInterval> | undefined;
+/** Runs only while a player is playing. */
+function startSlotMeter(): void {
+  if (slotTimer !== undefined) return;
+  const buf = new Float32Array(8192);
+  let tick = 0;
+  let saved = Date.now();
+  slotTimer = setInterval(() => {
+    const g = graph;
+    if (!g || !slots) return;
+    const all = [slots.a, slots.b];
+    if (!all.some(slotPlaying)) {
+      all.forEach((s) => ((s.recent = []), (s.subBlocks = [])));
+      clearInterval(slotTimer);
+      slotTimer = undefined;
+      return;
+    }
+    if (g.ctx.state !== "running") return;
+    tick++;
+    const n = Math.min(buf.length, Math.round(g.ctx.sampleRate * 0.1));
+    for (const slot of all) {
+      const el = slotPlaying(slot);
+      if (!el) {
+        slot.recent = [];
+        slot.subBlocks = [];
+        continue;
+      }
+      let sum = 0;
+      for (const m of slot.meters) {
+        m.getFloatTimeDomainData(buf);
+        let acc = 0;
+        for (let i = buf.length - n; i < buf.length; i++) acc += buf[i] * buf[i];
+        sum += acc / n;
+      }
+      slot.recent.push(sum);
+      if (slot.recent.length > 4) slot.recent.shift();
+      // Only the song being heard counts: a silent player is preloading or parked.
+      if (!slot.song || el.seeking || levelAt(slot.ramp, now()) < 0.01) {
+        slot.subBlocks = [];
+        continue;
+      }
+      slot.subBlocks.push(sum);
+      if (slot.subBlocks.length > 4) slot.subBlocks.shift();
+      if (slot.subBlocks.length === 4) slot.blocks.push(slot.subBlocks.reduce((a, b) => a + b, 0) / 4);
+      if (slot.blocks.length > 3000) slot.blocks.splice(0, slot.blocks.length - 3000);
+      if (tick % 10 !== 0) continue;
+      const measured = integratedLoudness(slot.blocks, 25);
+      if (measured === null) continue;
+      slot.loudness = blendLoudness(slot.prior, measured, slot.blocks.length);
+      applySlotNorm(slot, slot.prior !== undefined ? 3 : 1.5);
+    }
+    if (Date.now() - saved > 15_000) {
+      saved = Date.now();
+      all.forEach(rememberSlot);
+    }
+  }, 100);
+}
+
+/**
+ * On while the two-player engine drives playback: the single-player engine's
+ * fades, silence trimming and second player stay out of it. Call it before
+ * handing playback to the other side (e.g. before loading a local file).
+ */
+export function setEngineDriven(on: boolean): void {
+  if (on === engineDriven) return;
+  if (on) {
+    if (xf.phase === "mixing") endOverlap();
+    else if (xf.phase !== "idle") abortOverlap();
+    rememberLoudness();
+  } else if (slots) {
+    rememberSlot(slots.a);
+    rememberSlot(slots.b);
+  }
+  engineDriven = on;
+  songId = null;
+  blocks = [];
+  subBlocks = [];
+  fadingOut = false;
+  fadeInPending = false;
+  fadeInUntil = 0;
+  quietMs = 0;
+  advancedFor = null;
+  if (graph) {
+    const t = now();
+    graph.fade.gain.cancelScheduledValues(0);
+    graph.fade.gain.setValueAtTime(1, t);
+  }
+  if (!on) audioStore.set({ loudness: null });
+  applyNorm(0.3);
+  applyVolume();
+}
+
+/** Keeps Settings' "Right now" line true for the two-player engine. `why`: why the songs didn't overlap. */
+export function noteEngineMix(mode: "overlap" | "none", seconds = 0, why = ""): void {
+  if (mode === "overlap") fadeStatusStore.set({ lastFadeAt: Date.now(), lastFadeSeconds: Math.round(seconds * 10) / 10, lastNoFade: "", lastMode: "overlap", overlapIssue: "" });
+  else fadeStatusStore.set({ lastNoFade: why, overlapIssue: why });
 }
 
 // ---------------------------------------------------------------------------
@@ -1238,7 +1618,7 @@ export function fadeBack(ms = 220): void {
 // to switch the engine off. Before that, only a long stretch of pure digital
 // silence across two different songs counts.
 const VERIFIED = "audio.verified";
-function watchForSilence(el: HTMLMediaElement): void {
+function watchForSilence(el: HTMLMediaElement, song: () => string | null = () => songId): void {
   if (loadSetting<boolean>(VERIFIED, false)) return;
   const buf = new Float32Array(2048);
   let silentMs = 0;
@@ -1251,7 +1631,7 @@ function watchForSilence(el: HTMLMediaElement): void {
     lastTime = el.currentTime;
     if (!advancing || el.muted || g.ctx.state !== "running") return;
     let peak = 0;
-    for (const m of g.meters) {
+    for (const m of [...g.meters, ...(slots?.a.meters ?? []), ...(slots?.b.meters ?? [])]) {
       m.getFloatTimeDomainData(buf);
       for (const v of buf) peak = Math.max(peak, Math.abs(v));
     }
@@ -1261,7 +1641,7 @@ function watchForSilence(el: HTMLMediaElement): void {
     }
     silentMs += 500;
     if (silentMs >= 12_000) {
-      silentSongs.add(songId ?? el.currentSrc ?? "?");
+      silentSongs.add(song() ?? el.currentSrc ?? "?");
       silentMs = 0;
     }
     if (silentSongs.size >= 2) {
@@ -1317,6 +1697,7 @@ export function initAudio(): void {
   // Last measurements before closing (the 15 s save may not have run yet).
   window.addEventListener("pagehide", () => {
     rememberLoudness();
+    if (slots) [slots.a, slots.b].forEach(rememberSlot);
     saveLoudness();
   });
   const s = audioStore.get();

@@ -49,6 +49,36 @@ function route(el: SinkElement): void {
     .finally(() => routing.delete(el));
 }
 
+/**
+ * Songs uploaded to your library play from a plain URL (not Apple's usual
+ * stream). Load those as CORS requests (the main process adds the header),
+ * otherwise Web Audio is handed silence for them. Each window (the page, and
+ * the player frames) has its own media element prototype.
+ */
+export function hookMediaSrc(win: Window & typeof globalThis): void {
+  const proto = win.HTMLMediaElement.prototype;
+  const desc = Object.getOwnPropertyDescriptor(proto, "src");
+  if (!desc?.set || !desc.get) return;
+  Object.defineProperty(proto, "src", {
+    configurable: true,
+    enumerable: desc.enumerable,
+    get(this: HTMLMediaElement) {
+      return desc.get!.call(this);
+    },
+    set(this: HTMLMediaElement, v: string) {
+      try {
+        if (typeof v === "string" && /^https:/i.test(v) && this.crossOrigin == null && this.dataset.orchardDirect !== "1") {
+          this.crossOrigin = "use-credentials";
+          console.info("[orchard] direct audio URL (uploaded song?), loading with CORS:", new URL(v).hostname);
+        }
+      } catch {
+        /* ignore */
+      }
+      desc.set!.call(this, v);
+    },
+  });
+}
+
 export function installOutputRouting(): void {
   if (installed) return;
   installed = true;
@@ -61,30 +91,7 @@ export function installOutputRouting(): void {
     return play.apply(this, args);
   };
   document.querySelectorAll("audio, video").forEach((el) => elements.add(el as SinkElement));
-  // Songs uploaded to your library play from a plain URL (not Apple's usual
-  // stream). Load those as CORS requests (the main process adds the header),
-  // otherwise Web Audio is handed silence for them.
-  const desc = Object.getOwnPropertyDescriptor(HTMLMediaElement.prototype, "src");
-  if (desc?.set && desc.get) {
-    Object.defineProperty(HTMLMediaElement.prototype, "src", {
-      configurable: true,
-      enumerable: desc.enumerable,
-      get(this: HTMLMediaElement) {
-        return desc.get!.call(this);
-      },
-      set(this: HTMLMediaElement, v: string) {
-        try {
-          if (typeof v === "string" && /^https:/i.test(v) && this.crossOrigin == null && this.dataset.orchardDirect !== "1") {
-            this.crossOrigin = "use-credentials";
-            console.info("[orchard] direct audio URL (uploaded song?), loading with CORS:", new URL(v).hostname);
-          }
-        } catch {
-          /* ignore */
-        }
-        desc.set!.call(this, v);
-      },
-    });
-  }
+  hookMediaSrc(window);
   navigator.mediaDevices?.addEventListener?.("devicechange", () => void refreshDevices());
 }
 
