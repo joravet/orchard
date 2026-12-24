@@ -12,6 +12,7 @@ import { waitForMusicKit } from "./musickit/bridge";
 import { initPlayer, next, previous, togglePlay } from "./state/player";
 import { installOutputRouting } from "./state/output";
 import { initAudio } from "./state/audio";
+import { startBackups } from "./state/backup";
 import { installTooltipLayer } from "./lib/marquee";
 import { back, closeTab, cycleTab, forward, openTab, routerStore } from "./state/router";
 import { loadSetting } from "./state/store";
@@ -80,6 +81,7 @@ function mount(): void {
   const root = createRoot(container);
   root.render(<App />);
 
+  void startBackups();
   waitForMusicKit()
     .then((m) => {
       initPlayer(m);

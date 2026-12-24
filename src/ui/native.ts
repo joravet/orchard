@@ -23,6 +23,7 @@ type NativeBridge = {
   lastfm?: LastfmBridge;
   fetchText?(url: string): Promise<string>;
   resetSession?(): Promise<boolean>;
+  backup?: { save(json: string): Promise<boolean>; read(index: number): Promise<string | null> };
 };
 
 export type LastfmStatus = { configured: boolean; connected: boolean; user: string | null; apiKey: string };

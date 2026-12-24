@@ -53,6 +53,11 @@ contextBridge.exposeInMainWorld("orchardNative", {
   },
   /** Clear the sign-in cookies and Apple's caches (Settings → About → Reset everything). */
   resetSession: () => ipcRenderer.invoke("orchard:reset-session") as Promise<boolean>,
+  /** Daily safety copies of the Listen List and settings. */
+  backup: {
+    save: (json: string) => ipcRenderer.invoke("orchard:backup:save", json) as Promise<boolean>,
+    read: (index: number) => ipcRenderer.invoke("orchard:backup:read", index) as Promise<string | null>,
+  },
   /** Fetch a text file from an allow-listed host (AutoEQ headphone profiles). */
   fetchText: (url: string) => ipcRenderer.invoke("orchard:fetch-text", url),
 

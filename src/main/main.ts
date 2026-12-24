@@ -12,6 +12,7 @@
 import { app, BrowserWindow, components, crashReporter, ipcMain, Menu, net, screen, session, shell, type Session } from "electron";
 import fs from "node:fs";
 import path from "node:path";
+import { setupBackups } from "./backup";
 import { registerLocalScheme, setupLocalFiles } from "./local";
 import { assetPath, launchedHidden, setupDesktop, shouldHideOnClose } from "./extras";
 import { setupLastfm } from "./lastfm";
@@ -603,6 +604,7 @@ function registerIpc(): void {
     logEvent("reset everything: cookies and caches cleared");
     return true;
   });
+  setupBackups();
   ipcMain.on("orchard:open-external", (_e, url: unknown) => {
     if (typeof url === "string") openExternalSafely(url);
   });

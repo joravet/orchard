@@ -105,6 +105,11 @@ let toneUrl: string | null = null;
     countAudio: async (paths: string[]) => paths.length,
     pathForFile: () => "",
   },
+  // Backups: kept under localStorage "mock.backup" (one file).
+  backup: {
+    save: async (json: string) => (localStorage.setItem("mock.backup", json), true),
+    read: async (i: number) => (i === 0 ? localStorage.getItem("mock.backup") : null),
+  },
   lrclib: async (_endpoint: string, params: Record<string, string | number>) => {
     const lines = Array.from({ length: 30 }, (_, i) => {
       const t = 3 + i * 6;

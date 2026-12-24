@@ -25,12 +25,16 @@ export type ListArtist = {
 };
 
 const KEY = "listenList.v1";
+export { KEY as LIST_KEY };
 export const listStore = createStore({ items: loadSetting<ListArtist[]>(KEY, []) });
 
 function save(items: ListArtist[]): void {
   listStore.set({ items });
   saveSetting(KEY, items);
 }
+
+/** Put a whole list back (from a backup). */
+export const replaceList = (items: ListArtist[]): void => save(items);
 
 export const onList = (name: string) => listStore.get().items.some((a) => a.key === artistKey(name));
 
