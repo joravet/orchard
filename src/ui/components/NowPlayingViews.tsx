@@ -9,7 +9,7 @@ import { useStore, useStoreSelector } from "../state/store";
 import { setFullPlayer, setMiniPlayer } from "../state/ui";
 import { Marquee } from "./Marquee";
 import { Artwork } from "./Artwork";
-import { LyricsView, useNowPlayingLyrics } from "./Lyrics";
+import { LyricsExtras, LyricsView, useNowPlayingLyrics } from "./Lyrics";
 import { NowCard, SeekRow, SongActions, Transport, VolumeControl } from "./PlayerBar";
 import { Collapse, Expand, Next, Pause, Play, Prev } from "./icons";
 
@@ -56,6 +56,7 @@ export function FullPlayer() {
         </div>
         {withLyrics && (
           <div className="full-lyrics">
+            <LyricsExtras lyrics={lyrics.lyrics} />
             <LyricsView big state={lyrics} />
           </div>
         )}

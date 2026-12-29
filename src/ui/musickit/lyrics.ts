@@ -54,10 +54,17 @@ async function fromSidecar(track: Resource): Promise<Lyrics | null> {
 async function fromApple(track: Resource): Promise<Lyrics | null> {
   const id = catalogIdOf(track);
   if (!id) return null;
-  for (const kind of ["syllable-lyrics", "lyrics"] as const) {
+  // First with the romanized and translated lines, which only the word-by-word version has.
+  const tries = [
+    ["syllable-lyrics", { "l[lyrics]": "en-US", "l[script]": "en-Latn", extend: "ttmlLocalizations" }],
+    ["syllable-lyrics", {}],
+    ["lyrics", {}],
+  ] as const;
+  for (const [kind, params] of tries) {
     try {
-      const page = await api(`/v1/catalog/${storefront()}/songs/${id}/${kind}`);
-      const ttml = (page.data?.[0]?.attributes as { ttml?: string } | undefined)?.ttml;
+      const page = await api(`/v1/catalog/${storefront()}/songs/${id}/${kind}`, params);
+      const a = page.data?.[0]?.attributes as { ttml?: string; ttmlLocalizations?: string } | undefined;
+      const ttml = a?.ttmlLocalizations || a?.ttml;
       const parsed = ttml ? parseTTML(ttml, "Apple Music") : null;
       if (parsed?.lines.length) return parsed;
     } catch {

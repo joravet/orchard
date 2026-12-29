@@ -5,7 +5,15 @@
  */
 
 export type LyricWord = { start: number; end: number; text: string; bg?: boolean };
-export type LyricLine = { start: number; end: number; text: string; words?: LyricWord[] };
+export type LyricLine = {
+  start: number;
+  end: number;
+  text: string;
+  words?: LyricWord[];
+  /** The line in Latin letters, and in your language (where Apple has them). */
+  roman?: string;
+  translation?: string;
+};
 export type Lyrics = {
   lines: LyricLine[];
   /** "word" = each word timed, "line" = each line timed, "none" = plain text. */
@@ -36,9 +44,31 @@ function attr(tag: string, name: string): string | undefined {
   return m?.[1];
 }
 
+const sameText = (a: string, b: string) => {
+  const bare = (s: string) => s.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, "");
+  return bare(a) === bare(b);
+};
+
+/**
+ * Apple's extra versions of each line: <translation> or <transliteration>
+ * blocks holding <text for="L1">, where L1 is the line's itunes:key.
+ */
+export function parseExtraLines(ttml: string, kind: "translation" | "transliteration"): Map<string, string> {
+  const out = new Map<string, string>();
+  const block = ttml.match(new RegExp(`<${kind}\\b[^>]*[^/]>([\\s\\S]*?)</${kind}>`, "i"));
+  for (const m of (block?.[1] ?? "").matchAll(/<text\b([^>]*)>([\s\S]*?)<\/text>/gi)) {
+    const key = attr(m[1], "for");
+    const text = decode(m[2].replace(/<[^>]+>/g, "")).replace(/\s+/g, " ").trim();
+    if (key && text) out.set(key, text);
+  }
+  return out;
+}
+
 /** Parses Apple Music TTML into lines (with words when timed per word). */
 export function parseTTML(ttml: string, source = "Apple Music"): Lyrics | null {
   const lines: LyricLine[] = [];
+  const roman = parseExtraLines(ttml, "transliteration");
+  const translated = parseExtraLines(ttml, "translation");
   let anyWordTiming = false;
   let anyLineTiming = false;
   const pRe = /<p\b([^>]*)>([\s\S]*?)<\/p>/gi;
@@ -84,7 +114,14 @@ export function parseTTML(ttml: string, source = "Apple Music"): Lyrics | null {
     const start = Number.isFinite(pStart) ? pStart : hasWords ? words[0].start : NaN;
     const end = Number.isFinite(pEnd) ? pEnd : hasWords ? words[words.length - 1].end : NaN;
     if (Number.isFinite(start)) anyLineTiming = true;
-    lines.push({ start, end, text, words: hasWords ? words : undefined });
+    const line: LyricLine = { start, end, text, words: hasWords ? words : undefined };
+    const key = attr(pm[1], "itunes:key");
+    // (Lines already in English come back unchanged: no need to show them twice.)
+    const r = key && roman.get(key);
+    const t = key && translated.get(key);
+    if (r && !sameText(r, text)) line.roman = r;
+    if (t && !sameText(t, text)) line.translation = t;
+    lines.push(line);
   }
   if (!lines.length) return null;
   const sync = anyWordTiming ? "word" : anyLineTiming ? "line" : "none";

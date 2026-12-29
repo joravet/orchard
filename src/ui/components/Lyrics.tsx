@@ -7,6 +7,7 @@
  *  - word-timed lyrics fill syllable by syllable, line-timed lyrics light up
  *    the whole line;
  *  - "• • •" during intros and instrumental breaks.
+ * Romanized and translated lines (from Apple) can be shown under each line.
  * Click a line to jump to it. Scrolling yourself pauses auto-scroll for 3s.
  */
 import { Fragment, useEffect, useMemo, useRef, useState } from "react";
@@ -16,7 +17,7 @@ import { activeLineIndex, type LyricLine, type LyricWord, type Lyrics } from "..
 import { activeMediaElement } from "../state/output";
 import { clockSample, nowPlayingResource, playerStore, seek } from "../state/player";
 import { useStoreSelector } from "../state/store";
-import { toggleLyrics } from "../state/ui";
+import { toggleLyrics, toggleLyricsExtra, uiStore } from "../state/ui";
 import { Close } from "./icons";
 
 /** Lyrics land very slightly early so the highlight never feels late. */
@@ -87,11 +88,47 @@ function fill(el: HTMLElement, t: number): void {
   el.style.setProperty("--p", `${(-20 + p * 140).toFixed(2)}%`);
 }
 
+/** The line in Latin letters and/or translated, under the original. */
+function Extras({ line, roman, translation }: { line: LyricLine; roman: boolean; translation: boolean }) {
+  return (
+    <>
+      {roman && line.roman && <span className="lyric-sub">{line.roman}</span>}
+      {translation && line.translation && (
+        <span className="lyric-sub translated" lang="en">
+          {line.translation}
+        </span>
+      )}
+    </>
+  );
+}
+
+/** Switches for the extra lines; only the ones this song has. */
+export function LyricsExtras({ lyrics }: { lyrics?: Lyrics }) {
+  const { roman, translation } = useStoreSelector(uiStore, (s) => ({ roman: s.lyricsRoman, translation: s.lyricsTranslation }));
+  const has = useMemo(() => ({ roman: !!lyrics?.lines.some((l) => l.roman), translation: !!lyrics?.lines.some((l) => l.translation) }), [lyrics]);
+  if (!has.roman && !has.translation) return null;
+  return (
+    <div className="lyrics-extras">
+      {has.roman && (
+        <button className={`lyrics-extra ${roman ? "on" : ""}`} aria-pressed={roman} title="Show the lyrics in Latin letters" onClick={() => toggleLyricsExtra("lyricsRoman")}>
+          Romanized
+        </button>
+      )}
+      {has.translation && (
+        <button className={`lyrics-extra ${translation ? "on" : ""}`} aria-pressed={translation} title="Show Apple's English translation" onClick={() => toggleLyricsExtra("lyricsTranslation")}>
+          Translation
+        </button>
+      )}
+    </div>
+  );
+}
+
 // --- view ---------------------------------------------------------------------------
 
 export function LyricsView({ big, state }: { big?: boolean; state: State }) {
   const viewportRef = useRef<HTMLDivElement>(null);
   const [active, setActive] = useState(-1);
+  const { roman, translation } = useStoreSelector(uiStore, (s) => ({ roman: s.lyricsRoman, translation: s.lyricsTranslation }));
   const lyrics = state.lyrics;
   const synced = !!lyrics && lyrics.sync !== "none";
   const items = useMemo(() => (lyrics && synced ? withBreaks(lyrics.lines) : []), [lyrics, synced]);
@@ -280,7 +317,7 @@ export function LyricsView({ big, state }: { big?: boolean; state: State }) {
       ro.disconnect();
       vp.removeEventListener("wheel", onWheel);
     };
-  }, [lyrics, synced, items, big]);
+  }, [lyrics, synced, items, big, roman, translation]); // (the extra lines change every height)
 
   useEffect(() => setActive(-1), [lyrics]);
 
@@ -295,6 +332,7 @@ export function LyricsView({ big, state }: { big?: boolean; state: State }) {
           {lyrics.lines.map((line, i) => (
             <div key={i} className="lyric-line">
               {line.text || " "}
+              <Extras line={line} roman={roman} translation={translation} />
             </div>
           ))}
           <LyricsFooter lyrics={lyrics} />
@@ -334,6 +372,7 @@ export function LyricsView({ big, state }: { big?: boolean; state: State }) {
                     </Fragment>
                   ))
                 : line.text}
+              <Extras line={line} roman={roman} translation={translation} />
             </div>
           );
         })}
@@ -360,6 +399,7 @@ export function LyricsPanel() {
           <Close size={15} />
         </button>
       </div>
+      <LyricsExtras lyrics={state.lyrics} />
       <LyricsView state={state} />
     </aside>
   );

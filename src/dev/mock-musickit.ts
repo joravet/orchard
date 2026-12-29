@@ -223,7 +223,7 @@ const catAlbumTracks = new Map(catAlbums.map((a, i) => [a.id, (albumTracks.get(a
 }
 
 /** Mock lyrics: even catalog ids get word-timed TTML, multiples of 3 line-timed. */
-function mockTTML(s: Resource, words: boolean): string {
+function mockTTML(s: Resource, words: boolean, extras = false): string {
   const dur = (s.attributes?.durationInMillis ?? 180_000) / 1000;
   const lines: string[] = [];
   for (let i = 0, t = 4; t < dur - 6 && i < 40; i++, t += 5.5) {
@@ -231,11 +231,13 @@ function mockTTML(s: Resource, words: boolean): string {
     if (words) {
       const step = 4.6 / ws.length;
       const spans = ws.map((w, j) => `<span begin="${(t + j * step).toFixed(2)}" end="${(t + (j + 1) * step).toFixed(2)}">${w}</span>`).join(" ");
-      lines.push(`<p begin="${t.toFixed(2)}" end="${(t + 4.8).toFixed(2)}">${spans}</p>`);
+      lines.push(`<p begin="${t.toFixed(2)}" end="${(t + 4.8).toFixed(2)}" itunes:key="L${i + 1}">${spans}</p>`);
     } else lines.push(`<p begin="${t.toFixed(2)}" end="${(t + 4.8).toFixed(2)}">${ws.join(" ")}</p>`);
   }
+  const block = (kind: string, say: string) => `<${kind}s><${kind} xml:lang="en-US">${lines.map((_, i) => `<text for="L${i + 1}">${say} ${i + 1}, a little longer than the line above it</text>`).join("")}</${kind}></${kind}s>`;
+  const extra = extras ? block("translation", "Translated line") + block("transliteration", "romaji no gyou") : "";
   // Credits the way Apple's TTML carries them (shown as "Written by" after the last line).
-  const credits = `<head><metadata><iTunesMetadata><songwriters><songwriter>${s.attributes?.artistName ?? "Unknown"}</songwriter><songwriter>Noel Hogan</songwriter></songwriters></iTunesMetadata></metadata></head>`;
+  const credits = `<head><metadata><iTunesMetadata><songwriters><songwriter>${s.attributes?.artistName ?? "Unknown"}</songwriter><songwriter>Noel Hogan</songwriter></songwriters>${extra}</iTunesMetadata></metadata></head>`;
   return `<tt xmlns="http://www.w3.org/ns/ttml">${credits}<body><div>${lines.join("")}</div></body></tt>`;
 }
 const catPlaylists: Resource[] = ["Indie Essentials", "Chill Mix", "Today's Hits"].map((name, i) => ({
@@ -309,7 +311,7 @@ function catalogGet(path: string, params: Record<string, unknown>): ApiPage | un
     const n = Number(m[1]);
     const ok = s && (m[2] === "syllable-lyrics" ? n % 2 === 0 : n % 3 === 0);
     if (!ok) throw Object.assign(new Error("404"), { status: 404 });
-    return { data: [{ id: m[1], type: "lyrics", attributes: { ttml: mockTTML(s!, m[2] === "syllable-lyrics") } as never }] };
+    return { data: [{ id: m[1], type: "lyrics", attributes: (params.extend === "ttmlLocalizations" ? { ttmlLocalizations: mockTTML(s!, m[2] === "syllable-lyrics", n % 4 === 0) } : { ttml: mockTTML(s!, m[2] === "syllable-lyrics") }) as never }] };
   }
   if (/^\/v1\/catalog\/\w+\/songs$/.test(path) && params.ids) {
     const ids = String(params.ids).split(",");

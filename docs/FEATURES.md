@@ -82,7 +82,7 @@ Files are served to the page only from the folders you added (`orchard-local://`
 
 ## More
 
-- **Fades per context:** Settings → Audio → *Use fades for* (albums, playlists, library, artist pages, radio, local files, everything else), a fade curve, and *Skip silent endings*. Songs overlap when a hidden second player can line up in time (`state/deck.ts`); otherwise Orchard fades out, then fades the next song in.
+- **Fades per context:** Settings → Audio → *Use fades for* (albums, playlists, library, artist pages, radio, local files, everything else), a fade curve, and *Skip silent endings*. Two players take turns (`src/ui/engine/`), so songs can overlap. *DJ-style transitions* let only one song have the bass at a time. Radio stations still use Apple's single player.
 - **Sleep timer** (moon button in the player bar), **Autoplay** similar music when the queue ends, **Resume where you left off**, optional song-change notifications.
 - **Discord Rich Presence:** Settings → Discord (needs a free Discord application ID; instructions there).
 - **Headphone crossfeed** (Settings → Equalizer) and "Dolby Atmos / Lossless available" badges on albums (those formats play in Apple's own apps; web players get 256 kbps AAC).
@@ -118,6 +118,8 @@ The **lyrics button** in the top-right pill opens the lyrics panel. The full-scr
 
 MusicKit only reports playback time in whole seconds, which is why a naive highlight jumps once a second. `lib/clock.ts` reads the audio element's precise time when it can and otherwise interpolates between MusicKit's ticks, so the fill moves every frame.
 
+**Romanized** and **Translation** buttons appear above the lyrics when Apple has those versions of the song. They add a line in Latin letters and/or English under each line, and Orchard remembers which ones you want.
+
 Sources, in order (`musickit/lyrics.ts`); the badge in the panel header shows which one was used:
 1. Apple Music word-by-word (`syllable-lyrics`)
 2. Apple Music line-by-line (`lyrics`)
@@ -126,7 +128,7 @@ Sources, in order (`musickit/lyrics.ts`); the badge in the panel header shows wh
 
 ## New
 
-The **New** page in the sidebar lists recent releases from artists you actually listen to. Pick your main playlist; every artist with at least N songs in it (default 6, i.e. "more than 5") is checked on your chosen day (default Friday). If Orchard was closed that day, it checks on the next launch and looks back over the days it missed (up to 30). Use **Check now** to run it any time.
+The **New** page in the sidebar lists recent releases from artists you actually listen to. Pick your main playlist; every artist with at least N songs in it (default 6, i.e. "more than 5") is checked every few hours while Orchard is open or in the tray (every 4 by default, or 2, 8, 12 or 24). Each check looks back 30 days, so late additions still turn up. It lists albums and singles, plus new songs your artists are featured on (optional) and songs already out from an upcoming album. Use **Check now** to run it any time.
 
 Artists are matched by the artists Apple credits on *your* songs, not by name, so two artists with the same name (LiSA the Japanese singer vs. LISA from BLACKPINK) don't get mixed up. Name search is only a fallback, preferring the exact spelling. The first check after updating drops any releases that came from a wrongly matched artist.
 

@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { activeLineIndex, parseLRC, parseTTML, parseTime } from "../src/ui/lib/lyrics-parse.ts";
+import { activeLineIndex, parseExtraLines, parseLRC, parseTTML, parseTime } from "../src/ui/lib/lyrics-parse.ts";
 
 test("parseTime handles TTML/LRC time formats", () => {
   assert.equal(parseTime("83.5"), 83.5);
@@ -72,4 +72,21 @@ test("splitComposers: catalog composer field to names", async () => {
   assert.deepEqual(splitComposers("Dolores O'Riordan & Noel Hogan"), ["Dolores O'Riordan", "Noel Hogan"]);
   assert.deepEqual(splitComposers("A, B & C / D"), ["A", "B", "C", "D"]);
   assert.deepEqual(splitComposers(undefined), []);
+});
+
+test("romanized and translated lines are matched by key", () => {
+  const ttml = `<tt itunes:timing="Word"><head><metadata><iTunesMetadata>
+    <translations><translation type="subtitle" xml:lang="en-US"><text for="L1">I&apos;m here</text><text for="L2">Hello</text></translation></translations>
+    <transliterations><transliteration xml:lang="ja-Latn"><text for="L1"><span begin="1" end="2">boku</span> <span begin="2" end="3">wa</span></text><text for="L2">hello</text></transliteration></transliterations>
+  </iTunesMetadata></head><body><div>
+    <p begin="1" end="3" itunes:key="L1"><span begin="1" end="2">\u50d5</span><span begin="2" end="3">\u306f</span></p>
+    <p begin="4" end="5" itunes:key="L2"><span begin="4" end="5">Hello</span></p>
+  </div></body></tt>`;
+  const l = parseTTML(ttml)!;
+  assert.equal(l.lines.length, 2);
+  assert.equal(l.lines[0].roman, "boku wa");
+  assert.equal(l.lines[0].translation, "I'm here");
+  assert.equal(l.lines[1].roman, undefined); // already in English
+  assert.equal(l.lines[1].translation, undefined);
+  assert.equal(parseExtraLines("<translations/>", "translation").size, 0);
 });

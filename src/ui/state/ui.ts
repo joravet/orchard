@@ -10,6 +10,9 @@ export const uiStore = createStore({
   mini: false,
   /** Width of the right-hand panel (lyrics / queue), drag its left edge to change. */
   panelWidth: loadSetting("panelWidth", 330),
+  /** Extra lines under the lyrics, for songs that have them. */
+  lyricsRoman: loadSetting("lyricsRoman", true),
+  lyricsTranslation: loadSetting("lyricsTranslation", false),
   /** Settings open in their own window-like panel over the app (Cider-style). */
   settingsOpen: false,
 });
@@ -33,6 +36,12 @@ export function toggleQueue(open = !uiStore.get().queueOpen): void {
 export function toggleLyrics(open = !uiStore.get().lyricsOpen): void {
   uiStore.set({ lyricsOpen: open, ...(open ? { queueOpen: false } : {}) });
   if (open) saveSetting("queueOpen", false);
+}
+
+export function toggleLyricsExtra(which: "lyricsRoman" | "lyricsTranslation"): void {
+  const on = !uiStore.get()[which];
+  uiStore.set({ [which]: on });
+  saveSetting(which, on);
 }
 
 export function toggleSidebar(open = !uiStore.get().sidebarOpen): void {

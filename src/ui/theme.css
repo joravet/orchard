@@ -2931,3 +2931,48 @@ a {
   font-size: 12px;
   line-height: 1.35;
 }
+
+/* ---------- lyrics: romanized / translated lines ---------- */
+.lyric-sub {
+  display: block;
+  margin-top: 3px;
+  font-size: 0.64em;
+  font-weight: 600;
+  line-height: 1.35;
+  letter-spacing: 0;
+  color: rgba(255, 255, 255, 0.4);
+  transition: color 0.4s;
+}
+.lyric-sub.translated {
+  font-weight: 500;
+}
+.lyric-line.active .lyric-sub,
+.lyrics.plain .lyric-sub {
+  color: rgba(255, 255, 255, 0.82);
+}
+.lyrics-extras {
+  display: flex;
+  flex: none;
+  gap: 6px;
+  padding: 2px 16px 10px;
+}
+.lyrics-extra {
+  padding: 4px 11px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.08);
+  color: var(--text-2);
+  font-size: 12px;
+  font-weight: 600;
+  transition: background-color 0.15s, color 0.15s;
+}
+.lyrics-extra:hover {
+  background: rgba(255, 255, 255, 0.14);
+}
+.lyrics-extra.on {
+  background: rgba(255, 255, 255, 0.9);
+  color: #111;
+}
+.full-lyrics {
+  display: flex;
+  flex-direction: column;
+}
