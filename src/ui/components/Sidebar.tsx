@@ -14,6 +14,7 @@ import { canDeletePlaylist, confirmDeletePlaylist } from "./playlistActions";
 import { ChevronRight, FolderIcon, FriendsIcon, ListTodoIcon, Disc, Gear, Home, ListIcon, Mic, Note, Refresh, Sparkle } from "./icons";
 import { releasesStore, startReleaseSchedule, unseenCount } from "../state/releases";
 import { openSettings, uiStore } from "../state/ui";
+import { startCleanup, cleanupStore } from "../state/cleanup";
 import { loadSocial, socialStore } from "../state/social";
 
 /** Reload the playlist list; a failure shows under Playlists (the last good list stays). */
@@ -24,10 +25,12 @@ export function Sidebar() {
   const authorized = useStoreSelector(playerStore, (s) => s.authorized);
   const { playlists, error: playlistsError, refreshing: playlistsRefreshing } = useStore(libraryStore);
   const { pins } = useStore(pinStore);
+  const toReview = useStoreSelector(cleanupStore, (s) => s.fresh);
 
   useEffect(() => {
     if (!authorized) return;
     refreshPlaylists();
+    startCleanup();
     // Build the "which playlists is this song in" index in the background.
     const t = setTimeout(() => void startIndexing(), 4000);
     return () => clearTimeout(t);
@@ -155,6 +158,7 @@ export function Sidebar() {
               >
                 <Artwork template={p.attributes?.artwork?.url} size={22} seed={p.attributes?.name} />
                 <Marquee>{p.attributes?.name}</Marquee>
+                {toReview[p.id] && <span className="nav-dot" role="img" aria-label="Has songs to review" title="Has duplicate or unavailable songs to review" />}
               </button>
             );
           })}

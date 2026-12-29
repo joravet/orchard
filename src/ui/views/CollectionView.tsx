@@ -15,12 +15,14 @@ import { notify } from "../state/player";
 import { playTracks, shufflePlay, sourceStore } from "../state/player";
 import { Select } from "../components/Select";
 import { navigate, setRouteTitle } from "../state/router";
-import { loadSetting, saveSetting } from "../state/store";
+import { loadSetting, saveSetting, useStoreSelector } from "../state/store";
 import { Artwork } from "../components/Artwork";
 import { TrackList } from "../components/TrackList";
 import { openPlaylistPicker } from "../components/PlaylistPicker";
 import { CheckCircle, Close, Play, PlaylistAdd, PlusCircle, Refresh, Search, Shuffle, Trash } from "../components/icons";
 import { canDeletePlaylist, confirmDeletePlaylist } from "../components/playlistActions";
+import { openCleanup } from "../components/CleanupReview";
+import { cleanupStore, countIssues } from "../state/cleanup";
 import { ErrorState, Loading } from "./common";
 import { hideTip, showTip } from "../lib/marquee";
 
@@ -304,6 +306,7 @@ function CollectionHeader({
   showingUnavailable: boolean;
 }) {
   const a = meta.attributes ?? {};
+  const toReview = useStoreSelector(cleanupStore, (s) => countIssues(s.issues[meta.id]));
   const totalMs = useMemo(() => tracks.reduce((sum, t) => sum + (t.attributes?.durationInMillis ?? 0), 0), [tracks]);
   const artistRel = meta.relationships?.artists?.data?.[0];
   const desc = a.description?.standard ?? a.description?.short ?? a.editorialNotes?.short;
@@ -355,6 +358,11 @@ function CollectionHeader({
                 {nf.format(unavailableCount)} unavailable
               </button>
             </>
+          )}
+          {complete && kind === "playlist" && toReview > 0 && (
+            <button className="unavailable-btn" onClick={() => openCleanup(meta)} title="Duplicate or unavailable songs in this playlist. Nothing changes unless you choose it.">
+              {nf.format(toReview)} to review
+            </button>
           )}
         </div>
         {desc && <p className="hero-desc" dangerouslySetInnerHTML={{ __html: sanitize(desc) }} />}

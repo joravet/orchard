@@ -76,7 +76,7 @@ const playlists: Resource[] = [
   attributes: {
     name: name as string,
     canEdit: true,
-    lastModifiedDate: "2026-10-01T12:00:00Z",
+    lastModifiedDate: i === 3 ? "2026-12-29T13:00:00Z" : "2026-10-01T12:00:00Z",
     description: { standard: `A mock playlist with ${count} tracks.` },
   } as Resource["attributes"],
   _count: count,
@@ -89,6 +89,20 @@ const playlistTracks = new Map<string, Resource[]>(
     return [p.id, pool.slice(start, start + count)];
   })
 );
+// Something for playlist cleanup to find in "Sunday Morning": an exact copy, the
+// same song from another release, and two songs that are gone (one has a stand-in).
+{
+  const list = playlistTracks.get("p.pl3")!;
+  const twin = (id: string, of: Resource, albumName: string, playable: boolean): Resource => {
+    const r: Resource = { ...of, id, attributes: { ...of.attributes, albumName, playParams: playable ? { id, kind: "song", isLibrary: true, catalogId: String(nextCatalog++) } : undefined } };
+    songById.set(id, r);
+    return r;
+  };
+  const other = pool[5000].attributes?.playParams ? pool[5000] : pool[5001];
+  const lost = twin("i.lost", other, "Lost Tapes", false);
+  lost.attributes!.name = "Never Coming Back";
+  list.push(list[4], twin("i.hits", list[2], "Greatest Hits", true), twin("i.gone", other, other.attributes!.albumName!, false), lost);
+}
 // Mock artist pictures: a plain SVG with a head-and-shoulders shape.
 const portrait = (i: number) =>
   `data:image/svg+xml,${encodeURIComponent(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100"><rect width="100" height="100" fill="hsl(${(i * 47) % 360} 35% 32%)"/><circle cx="50" cy="40" r="17" fill="hsl(${(i * 47) % 360} 30% 68%)"/><ellipse cx="50" cy="92" rx="33" ry="30" fill="hsl(${(i * 47 + 40) % 360} 30% 55%)"/></svg>`)}`;

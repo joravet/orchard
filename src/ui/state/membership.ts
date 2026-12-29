@@ -10,6 +10,7 @@ import { api, fetchAll } from "../musickit/bridge";
 import { addTracksToPlaylist, createPlaylist, removeFromLibrary, removeTrackFromPlaylist, replacePlaylistTracks } from "../musickit/edit";
 import type { Resource } from "../musickit/types";
 import { cacheGet, cacheSet, slimTrack } from "../lib/cache";
+import { applyChanges, canDeleteById, type Change } from "../lib/cleanup";
 import { moveIndices } from "../lib/sort";
 import { MembershipIndex, libraryIdOf, sameSong, type Entry } from "../lib/ids";
 import { collectionUpdated, mutateCollection, readCache, revalidate } from "./collections";
@@ -142,6 +143,7 @@ export async function addToPlaylist(playlistId: string, track: Resource): Promis
 /** Adds several songs at once (in order), in batches Apple accepts. */
 export async function addManyToPlaylist(playlistId: string, tracks: Resource[]): Promise<void> {
   if (!tracks.length) return;
+  forgetUndo(playlistId);
   for (let i = 0; i < tracks.length; i += 100) {
     await addTracksToPlaylist(playlistId, tracks.slice(i, i + 100));
   }
@@ -232,6 +234,7 @@ const deletableAfterRefresh = (e: Entry | undefined): e is Entry => !!e && (e.ty
  * refuses, we re-download the playlist once to learn the real ids and retry.
  */
 export async function removeManyFromPlaylist(playlistId: string, tracks: Resource[]): Promise<void> {
+  forgetUndo(playlistId);
   const done: Resource[] = [];
   let refreshed = false;
   const refresh = async () => {
@@ -305,7 +308,12 @@ export async function removeSongFromLibrary(track: Resource): Promise<void> {
 // Reordering (drag and drop)
 // ---------------------------------------------------------------------------
 
-let lastReorder: { playlistId: string; before: Resource[] } | null = null;
+/** The last move or cleanup, for undo. `count`: how many songs it left. */
+let lastReorder: { playlistId: string; before: Resource[]; count: number } | null = null;
+/** Undo sends the whole old list, which would drop songs added since. */
+const forgetUndo = (playlistId: string) => {
+  if (lastReorder?.playlistId === playlistId) lastReorder = null;
+};
 
 async function saveOrder(playlistId: string, order: Resource[]): Promise<void> {
   // Send each entry back exactly as Apple listed it: library songs ("i.…")
@@ -327,12 +335,8 @@ async function saveOrder(playlistId: string, order: Resource[]): Promise<void> {
   }
 }
 
-/**
- * Move songs within a playlist. `from` / `to` are positions in the playlist's
- * own order (see `moveIndices`). The previous order is kept for undo, and a
- * backup is saved locally before anything is sent.
- */
-export async function reorderPlaylist(playlistId: string, from: number[], to: number): Promise<void> {
+/** The playlist's entries exactly as Apple has them, ready to be sent back. */
+async function confirmedTracks(playlistId: string, again: string): Promise<Resource[]> {
   let cached = await readCache("playlist", playlistId);
   if (!cached) throw new Error("This playlist isn't loaded yet.");
   // Songs added from Orchard need their real entries first.
@@ -348,24 +352,105 @@ export async function reorderPlaylist(playlistId: string, from: number[], to: nu
     cached = await readCache("playlist", playlistId);
     if (!cached) throw new Error("Couldn't load this playlist.");
     if (count !== undefined && cached.tracks.length !== count) {
-      throw new Error("The playlist changed on Apple Music, so the list was refreshed. Try the move again.");
+      throw new Error(`The playlist changed on Apple Music, so the list was refreshed. ${again}`);
     }
   }
-  if (cached.tracks.some((t) => !t.type.startsWith("library-") && t.type !== "songs")) {
+  return cached.tracks;
+}
+
+const REORDER_BLOCKED = (t: Resource) => !t.type.startsWith("library-") && t.type !== "songs";
+
+/** How many songs Apple says the playlist has. */
+async function appleTotal(playlistId: string): Promise<number | undefined> {
+  const page = await api(`/v1/me/library/playlists/${playlistId}/tracks`, { limit: 1 });
+  return page.meta?.total;
+}
+
+/**
+ * Take songs out of a playlist or swap them for others (playlist cleanup).
+ * `seen` is the list the choices were made on: if the playlist has changed
+ * since, on any device, nothing is sent. The list as it was is backed up and
+ * can be put back with undoReorder. Returns a warning if Apple's count
+ * doesn't add up afterwards.
+ */
+export async function cleanPlaylist(playlistId: string, seen: Resource[], changes: Map<number, Change>): Promise<string | null> {
+  if (!changes.size) return null;
+  const again = "Look over your choices and try again.";
+  const changed = () => new Error(`This playlist has changed since you made your choices. ${again}`);
+  await revalidate("playlist", playlistId);
+  const before = await confirmedTracks(playlistId, again);
+  if (before.length !== seen.length || before.some((t, i) => t.id !== seen[i].id)) throw changed();
+  const total = await appleTotal(playlistId);
+  if (total !== undefined && total !== before.length) {
+    await refreshFromApple(playlistId);
+    throw changed();
+  }
+  const byId = canDeleteById(before, changes) && [...changes.keys()].every((i) => deletableAfterRefresh(before[i]));
+  if (!byId && before.some(REORDER_BLOCKED)) throw new Error("This playlist has items Orchard can't save back (e.g. music videos), so it can only remove songs that are in it once.");
+
+  await cacheSet(`backup:order:${playlistId}`, { savedAt: Date.now(), tracks: before });
+  const kept = new Set(before);
+  const after = applyChanges(before, changes).map((t) => (kept.has(t) ? t : { ...slimTrack(t), orchardPending: true }));
+  lastReorder = { playlistId, before, count: after.length };
+  if (byId) {
+    const gone = new Set<Resource>();
+    try {
+      for (const i of changes.keys()) {
+        await removeTrackFromPlaylist(playlistId, before[i].id, before[i].type);
+        gone.add(before[i]);
+      }
+    } finally {
+      if (gone.size) await mutateCollection("playlist", playlistId, () => before.filter((t) => !gone.has(t)));
+      else lastReorder = null;
+      bump();
+    }
+  } else {
+    try {
+      await replacePlaylistTracks(playlistId, after.map((t) => ({ id: t.id, type: t.type })));
+    } catch (err) {
+      lastReorder = null;
+      throw err;
+    }
+    await mutateCollection("playlist", playlistId, () => after);
+    bump();
+    if (after.some(isPlaceholder)) scheduleTailSync(playlistId);
+  }
+
+  // Apple can take a moment to count again.
+  for (let i = 0; i < 3; i++) {
+    const now = await appleTotal(playlistId).catch(() => undefined);
+    if (now === undefined || now === after.length) return null;
+    if (i === 2) return `Apple Music reports ${now} songs, but there should be ${after.length}. If something is missing, press Undo.`;
+    await new Promise((r) => setTimeout(r, 2000));
+  }
+  return null;
+}
+
+/**
+ * Move songs within a playlist. `from` / `to` are positions in the playlist's
+ * own order (see `moveIndices`). The previous order is kept for undo, and a
+ * backup is saved locally before anything is sent.
+ */
+export async function reorderPlaylist(playlistId: string, from: number[], to: number): Promise<void> {
+  const before = await confirmedTracks(playlistId, "Try the move again.");
+  if (before.some(REORDER_BLOCKED)) {
     throw new Error("This playlist has items Orchard can't reorder (e.g. music videos).");
   }
-  const before = cached.tracks;
   const after = moveIndices(before, from, to);
   if (after.every((t, i) => t === before[i])) return;
   await cacheSet(`backup:order:${playlistId}`, { savedAt: Date.now(), tracks: before });
   await saveOrder(playlistId, after);
-  lastReorder = { playlistId, before };
+  lastReorder = { playlistId, before, count: after.length };
 }
 
 /** Undo the last move (Ctrl+Z). Returns false if there's nothing to undo here. */
 export async function undoReorder(playlistId: string): Promise<boolean> {
   if (!lastReorder || lastReorder.playlistId !== playlistId) return false;
-  const { before } = lastReorder;
+  const { before, count } = lastReorder;
+  const total = await appleTotal(playlistId);
+  if (total !== undefined && total > count) {
+    throw new Error("This playlist has more songs now than after your change, so undoing could lose some. Nothing was changed.");
+  }
   lastReorder = null;
   await saveOrder(playlistId, before);
   return true;

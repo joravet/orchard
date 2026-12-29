@@ -2976,3 +2976,114 @@ a {
   display: flex;
   flex-direction: column;
 }
+
+/* ---------- playlist cleanup ---------- */
+.modal:has(.cleanup) {
+  width: min(680px, calc(100vw - 32px));
+}
+.cleanup section {
+  margin-top: 18px;
+}
+.cleanup h4 {
+  margin: 0 0 4px;
+  font-size: 14px;
+}
+.cleanup section > p {
+  margin: 0 0 6px;
+}
+.cleanup-group {
+  padding: 8px 0;
+  border-bottom: 1px solid var(--line);
+}
+.cleanup-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 5px 6px;
+  border-radius: 8px;
+}
+.cleanup-row.chosen {
+  background: rgba(255, 255, 255, 0.06);
+}
+.cleanup-row .btn {
+  flex: none;
+}
+.cleanup-pos {
+  flex: none;
+  width: 44px;
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+.cleanup-text {
+  flex: 1;
+  min-width: 0;
+  display: grid;
+}
+.cleanup-text > * {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.cleanup-title {
+  font-weight: 600;
+}
+.cleanup-sub {
+  margin: 2px 0 2px 106px;
+}
+.cleanup-keep {
+  color: var(--text-2);
+  font-size: 12px;
+}
+.cleanup-group > .cleanup-keep {
+  margin: 2px 0 0 106px;
+}
+.cleanup > .cleanup-keep {
+  margin-top: 14px;
+}
+.cleanup-note {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-top: 12px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  background: rgba(255, 255, 255, 0.07);
+  line-height: 1.45;
+}
+.cleanup-note.warn {
+  background: rgba(217, 58, 58, 0.2);
+}
+.cleanup-foot {
+  position: sticky;
+  bottom: -16px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 12px -20px -16px;
+  padding: 12px 20px;
+  background: rgb(38, 38, 46);
+  border-top: 1px solid var(--line);
+}
+.cleanup-foot > span {
+  flex: 1;
+}
+.nav-dot {
+  flex: none;
+  margin-left: auto;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--accent);
+}
+.cleanup-row > .art,
+.cleanup-row > .cleanup-pos + * {
+  flex: none;
+  width: 36px;
+  height: 36px;
+  border-radius: 6px;
+}
+.modal-body {
+  scrollbar-width: thin;
+  scrollbar-color: rgba(255, 255, 255, 0.25) transparent;
+}

@@ -37,6 +37,16 @@ Everything logs to the console with an `[orchard]` prefix (Ctrl+Shift+I).
 - **Remove from Playlist works under any sort or search.** Removal is by song id, never by position (`state/membership.ts`, `musickit/edit.ts`).
 - **The membership index** is built in the background from cached playlists (`lib/ids.ts` → `MembershipIndex`). Only playlists whose `lastModifiedDate` changed are refetched. Edits made in Orchard update the cache and index immediately, without refetching.
 
+## Playlist cleanup
+
+Orchard looks through your own playlists for songs that can't be played any more and songs that are in there more than once. A dot next to a playlist in the sidebar means there's something new to look at; the playlist page shows **"N to review"**.
+
+- **Nothing changes by itself.** You choose per song, then press **Apply**. **Undo** puts the playlist back exactly as it was. Removed songs stay in your library.
+- **Unavailable songs:** Orchard looks for the same song (title, artist and length) on Apple Music and offers it as a replacement, in the same spot.
+- **Duplicates:** the exact same song twice, or "probably the same song": same title, artist and length from different releases, such as a single and its album. One copy always stays.
+- **Keep and don't mention again** hides something you want as it is.
+- If the playlist changed in the meantime (on your phone, for example), nothing is sent and you're asked to look again.
+
 ## Queue
 
 Open it with the queue button (top right).
