@@ -1,7 +1,7 @@
 {
   "name": "orchard",
   "productName": "Orchard",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "description": "A custom Apple Music desktop client. Wraps music.apple.com in DRM-capable Electron and replaces Apple's UI with your own React UI.",
   "main": "dist/main/main.js",
   "private": true,
