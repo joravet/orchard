@@ -1,18 +1,19 @@
 /**
  * Automatic backups (main/backup.ts writes the files). Saves Orchard's own
- * settings and the Listen List shortly after launch and after the list
- * changes. If the list is ever gone from the browser storage, the newest
+ * settings, the Listen List and the play and skip counts shortly after launch,
+ * every few hours, and after the list changes. If the list is ever gone from the browser storage, the newest
  * backup that has one puts it back.
  */
 import { native } from "../native";
+import { playLogForBackup } from "./plays";
 import { LIST_KEY, listStore, replaceList, type ListArtist } from "./listenlist";
 
 const PREFIX = "orchard.";
 
-function snapshot(): string {
+async function snapshot(): Promise<string> {
   const data: Record<string, string> = {};
   for (const key of Object.keys(localStorage)) if (key.startsWith(PREFIX)) data[key] = localStorage.getItem(key)!;
-  return JSON.stringify({ savedAt: new Date().toISOString(), data });
+  return JSON.stringify({ savedAt: new Date().toISOString(), data, plays: await playLogForBackup() });
 }
 
 async function restoreMissingList(): Promise<void> {
@@ -41,8 +42,9 @@ export async function startBackups(): Promise<void> {
   let timer: ReturnType<typeof setTimeout> | undefined;
   const save = (ms: number) => {
     clearTimeout(timer);
-    timer = setTimeout(() => void native.backup!.save(snapshot()).catch(() => false), ms);
+    timer = setTimeout(() => void snapshot().then((s) => native.backup!.save(s)).catch(() => false), ms);
   };
   save(10_000);
+  setInterval(() => save(0), 6 * 60 * 60_000);
   listStore.subscribe(() => save(3000));
 }

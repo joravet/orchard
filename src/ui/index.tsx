@@ -82,7 +82,10 @@ function mount(): void {
   root.render(<App />);
 
   void startBackups();
-  waitForMusicKit()
+  // main.ts opens Apple's light search page. If MusicKit isn't there (Apple moved
+  // or changed that page), use the home page, as a browser would.
+  const onLightPage = /\/search\/?$/.test(location.pathname);
+  waitForMusicKit(onLightPage ? 45_000 : undefined)
     .then((m) => {
       initPlayer(m);
       installOutputRouting();
@@ -90,6 +93,7 @@ function mount(): void {
     })
     .catch((err: unknown) => {
       console.error("[orchard]", err);
+      if (onLightPage) return location.replace("/");
       root.render(<App bootError={err instanceof Error ? err.message : String(err)} />);
     });
 }

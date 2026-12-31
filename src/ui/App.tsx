@@ -4,6 +4,7 @@ import { dismissNotice, playerStore, restoreSession, signIn } from "./state/play
 import { loadLocal } from "./state/local";
 import { startDesktop } from "./state/desktop";
 import { startLastfm } from "./state/lastfm";
+import { startPlays } from "./state/plays";
 import { currentRoute, routerStore, savedScroll, saveScroll, type Route } from "./state/router";
 import { useStore, useStoreSelector } from "./state/store";
 import { ContextMenuHost } from "./components/ContextMenu";
@@ -52,6 +53,7 @@ export function App({ bootError }: { bootError?: string }) {
     if (!ready || !authorized) return;
     startDesktop();
     startLastfm();
+    startPlays();
     void restoreSession();
     // Local library in the background: also supplies covers for imported songs.
     const t = setTimeout(() => void loadLocal(), 3000);

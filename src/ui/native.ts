@@ -1,4 +1,5 @@
 /** Typed access to the preload bridge, with safe fallbacks for the browser mock. */
+import type { UpdateState } from "../main/updateRules";
 type Status = {
   widevine: { ok: boolean; detail: string };
   platform: string;
@@ -23,6 +24,9 @@ type NativeBridge = {
   lastfm?: LastfmBridge;
   fetchText?(url: string): Promise<string>;
   resetSession?(): Promise<boolean>;
+  update?: UpdateBridge;
+  /** MB; null while the window isn't on screen. */
+  memory?(): Promise<{ total: number; app: number; page: number; graphics: number } | null>;
   backup?: { save(json: string): Promise<boolean>; read(index: number): Promise<string | null> };
 };
 
@@ -34,6 +38,14 @@ export type LastfmBridge = {
   finish(): Promise<{ user: string }>;
   disconnect(): Promise<boolean>;
   call(method: string, params: Record<string, string>, opts?: { signed?: boolean; post?: boolean }): Promise<Record<string, unknown>>;
+};
+
+export type UpdateBridge = {
+  get(): Promise<UpdateState>;
+  check(): Promise<UpdateState>;
+  download(): Promise<UpdateState>;
+  install(): Promise<UpdateState>;
+  onState(cb: (state: UpdateState) => void): () => void;
 };
 
 export type DesktopPrefs = { closeToTray: boolean; startWithWindows: boolean; startMinimized: boolean };

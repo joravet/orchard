@@ -360,7 +360,7 @@ function CollectionHeader({
             </>
           )}
           {complete && kind === "playlist" && toReview > 0 && (
-            <button className="unavailable-btn" onClick={() => openCleanup(meta)} title="Duplicate or unavailable songs in this playlist. Nothing changes unless you choose it.">
+            <button className="unavailable-btn" onClick={() => openCleanup(meta)} title="Duplicate, unavailable or often skipped songs in this playlist. Nothing changes unless you choose it.">
               {nf.format(toReview)} to review
             </button>
           )}

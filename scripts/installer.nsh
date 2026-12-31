@@ -19,8 +19,9 @@
   ${endIf}
 !macroend
 
-; electron-builder keeps a ~100 MB copy of the installer for auto-updates.
-; Orchard has no auto-updater, so don't leave it behind.
+; electron-builder keeps a ~100 MB copy of the installer to download later
+; updates as differences. Orchard always downloads the whole installer, so don't
+; leave it behind.
 !macro customInstall
   !ifdef APP_INSTALLER_STORE_FILE
     Delete "$LOCALAPPDATA\${APP_INSTALLER_STORE_FILE}"

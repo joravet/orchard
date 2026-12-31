@@ -21,7 +21,9 @@ export function setAppleUiVisible(visible: boolean): void {
     if (!style) {
       style = document.createElement("style");
       style.id = HIDE_STYLE_ID;
-      style.textContent = "body{visibility:hidden!important;overflow:hidden!important}";
+      // Not laid out at all, so Apple's page doesn't load and draw its pictures
+      // either. (The player frames are iframes in the same body: those stay.)
+      style.textContent = "body{visibility:hidden!important;overflow:hidden!important}body>:not(iframe){display:none!important}";
       (document.head ?? document.documentElement).appendChild(style);
     }
   } else {

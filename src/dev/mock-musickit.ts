@@ -551,7 +551,8 @@ async function music(path: string, params: Record<string, unknown> = {}, options
   if (fromCatalog) return delay({ data: fromCatalog });
   let m: RegExpMatchArray | null;
   let result: ApiPage;
-  if (path === "/v1/me/recent/played") result = { data: [...playlists.slice(0, 3), ...albums.slice(0, 7)] };
+  if (path === "/v1/me/recent/played/tracks") result = page(allSongs.slice(0, 200), path, params);
+  else if (path === "/v1/me/recent/played") result = { data: [...playlists.slice(0, 3), ...albums.slice(0, 7)] };
   else if (path === "/v1/me/library/recently-added") result = page(albums.slice(10, 40), path, params);
   else if (path === "/v1/me/library/playlists") result = page(playlists, path, params);
   else if ((m = path.match(/^\/v1\/me\/library\/playlists\/([^/]+)$/))) result = { data: playlists.filter((p) => p.id === m![1]).map((p) => ({ ...p, attributes: { ...p.attributes } })) };

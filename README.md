@@ -82,11 +82,41 @@ The installed app uses the same settings and sign-in as `npm start`, so there's 
 
 The build signs the app with your castLabs account and stops if it can't. If the login has expired, run `python -m castlabs_evs.account reauth`, then `npm run dist` again.
 
-**Updating:** get the new code, run `npm install` and `npm run dist`, quit Orchard, and run the new installer. It upgrades in place.
-
 **Uninstalling:** use Windows Settings → Apps → Installed apps. Your settings, sign-in, Listen List and backups stay in `%APPDATA%\Orchard`; delete that folder if you want them gone too.
 
 **"Windows protected your PC":** the installer isn't code-signed, so if you download it or copy it from another PC, Windows may warn about an unknown publisher. Choose **More info → Run anyway**, and only do that for an installer you trust.
+
+## Updating
+
+The installed app looks for a new version on this repository's GitHub releases shortly after it starts and every few hours. When there is one, the sidebar shows **Update available**, and **Settings → About → Updates** shows what's new.
+
+- Nothing is downloaded until you press **Download**.
+- When it has downloaded, press **Restart and update**. If you quit Orchard instead, it installs as Orchard closes.
+- Your settings, sign-in, queue and Listen List stay.
+- The check is a plain request to GitHub, with no account, token or ID.
+
+`npm start` runs from the source code and doesn't update itself: get the new code and run `npm install`. An installed copy built before in-app updates were added needs the new installer run once by hand.
+
+**What you're trusting:** the installer isn't code-signed, so Orchard can't check who made an update. It downloads over HTTPS from this repository's releases and checks the file against the checksum published with it, which catches a damaged download but not a bad release. Anyone who can publish a release here can run code on every installed copy.
+
+You can also update by hand: run a newer installer and it upgrades in place.
+
+## Making a release
+
+1. Set the new version: `npm version 0.2.0 --no-git-tag-version` (with your number; it must be higher than the last).
+2. Run `npm test`, `npm run typecheck` and `npm run lint`, then commit and push.
+3. Run `npm run dist`. It builds and signs, and never publishes anything.
+4. On GitHub, open **Releases → Draft a new release**.
+5. Under **Choose a tag**, type `v` and the version (`v0.2.0`) and create it.
+6. Write the release notes. They're shown in the app under "What's new", as plain text.
+7. Attach both of these from the `release` folder, from the same build:
+   - `Orchard-Setup-0.2.0.exe`
+   - `latest.yml`
+8. Leave **Set as a pre-release** off and press **Publish release**. The app doesn't see drafts or pre-releases.
+
+Don't rename the files: `latest.yml` names the installer and holds its checksum. To check, open an older installed copy and press **Check for updates**.
+
+Protect the GitHub account with two-factor sign-in (see "What you're trusting" above).
 
 ## Development
 
@@ -96,7 +126,7 @@ The build signs the app with your castLabs account and stops if it can't. If the
 | `npm run typecheck` | TypeScript check |
 | `npm run lint` | ESLint |
 | `npm run start:debug` | Launch with DevTools open |
-| `npm run dist` | Build a Windows installer (see above) |
+| `npm run dist` | Build a Windows installer and `latest.yml` (never publishes) |
 
 The code is split into `src/main` (Electron main process), `src/ui` (React app), and `src/dev` (mock library). The logic that can be tested on its own lives in `src/ui/lib`.
 

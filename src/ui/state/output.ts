@@ -92,7 +92,7 @@ export function installOutputRouting(): void {
   };
   document.querySelectorAll("audio, video").forEach((el) => elements.add(el as SinkElement));
   hookMediaSrc(window);
-  navigator.mediaDevices?.addEventListener?.("devicechange", () => void refreshDevices());
+  if (outputStore.get().deviceId !== "default") watchDevices(); // back to it when it's plugged in again
 }
 
 /** The media element MusicKit is currently playing through, if we can see it. */
@@ -108,7 +108,20 @@ export function activeMediaElement(): HTMLMediaElement | null {
   return best;
 }
 
+let watching = false;
+/**
+ * Listing devices, or listening for changes, makes Chromium start its camera
+ * process (60 MB) for good. So only once there's a use for it: a device list
+ * on screen, or a chosen device. (The system default is followed without this.)
+ */
+function watchDevices(): void {
+  if (watching) return;
+  watching = true;
+  navigator.mediaDevices?.addEventListener?.("devicechange", () => void refreshDevices());
+}
+
 export async function refreshDevices(): Promise<void> {
+  watchDevices();
   try {
     const all = await navigator.mediaDevices.enumerateDevices();
     let n = 0;

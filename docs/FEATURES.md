@@ -39,11 +39,15 @@ Everything logs to the console with an `[orchard]` prefix (Ctrl+Shift+I).
 
 ## Playlist cleanup
 
-Orchard looks through your own playlists for songs that can't be played any more and songs that are in there more than once. A dot next to a playlist in the sidebar means there's something new to look at; the playlist page shows **"N to review"**.
+Orchard looks through your own playlists for songs that can't be played any more, are in there more than once, or nearly always get skipped. A dot next to a playlist in the sidebar means there's something new to look at; the playlist page shows **"N to review"**.
 
 - **Nothing changes by itself.** You choose per song, then press **Apply**. **Undo** puts the playlist back exactly as it was. Removed songs stay in your library.
 - **Unavailable songs:** Orchard looks for the same song (title, artist and length) on Apple Music and offers it as a replacement, in the same spot.
 - **Duplicates:** the exact same song twice, or "probably the same song": same title, artist and length from different releases, such as a single and its album. One copy always stays.
+- **Often skipped:** songs where you pressed Next before the middle at least three times, and at least three out of four times they came up. Skipping a song right away counts too.
+- **Not played lately:** songs you haven't played since Orchard started counting. It needs about three months of counting first.
+- Skips are only counted in Orchard, because Apple doesn't share them. Plays on other devices are picked up from Apple's Recently Played. The counts stay on your PC.
+- You can open the review any time: right-click a playlist in the sidebar → **Clean Up…**
 - **Keep and don't mention again** hides something you want as it is.
 - If the playlist changed in the meantime (on your phone, for example), nothing is sent and you're asked to look again.
 
@@ -90,6 +94,12 @@ npm run shortcut
 ```
 
 creates an **Orchard** shortcut on your Desktop and in the Start menu (right-click it → *Pin to taskbar* for one click), with the app icon and a global keyboard shortcut **Ctrl+Alt+O**. Opening Orchard while it's already running just brings the window forward. The shortcut runs the last build, so after an update run `npm run build` as usual. Settings → General also has **Start with Windows**, **Start hidden in the tray** and **Close to tray**; the tray icon has play/pause, next and previous.
+
+## Updates
+
+The installed app checks this project's GitHub releases for a newer version (`main/update.ts`, plain logic in `main/updateRules.ts`). Settings → About → Updates shows the version, the release notes as plain text, **Download**, progress and **Restart and update**; the sidebar shows a small hint. Nothing downloads without a click. See "Updating" in the [README](../README.md).
+
+In `npm run dev:ui`, `window.__mockUpdate(name)` in the console fakes each state: `available`, `downloading`, `ready`, `latest`, `offline`, `none`, `limited`, `badfile`, `dev`.
 
 ## Local files
 

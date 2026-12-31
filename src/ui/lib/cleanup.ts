@@ -5,6 +5,7 @@
 import type { Resource } from "../musickit/types.ts";
 import { songKey } from "./artists.ts";
 import { catalogIdOf } from "./ids.ts";
+import { oftenSkipped, type SongCount } from "./plays.ts";
 import { isPlayable } from "./queue.ts";
 
 /** A song at a position in the playlist's own order. */
@@ -18,6 +19,8 @@ export type DupeGroup = {
 export type Issues = {
   unavailable: { key: string; spot: Spot; /** Another copy in this playlist that does play. */ elsewhere?: Spot }[];
   dupes: DupeGroup[];
+  /** Songs you nearly always skip, most skipped first. */
+  skipped: { key: string; spot: Spot; count: SongCount }[];
 };
 
 /** Copies of a song this close in length count as the same recording (a live version rarely does). */
@@ -31,7 +34,7 @@ const closeInLength = (a: Resource, b: Resource) => {
 const nameKey = (t: Resource) => (t.attributes?.name && t.attributes.artistName ? songKey(t.attributes.name, t.attributes.artistName) : null);
 const push = <K, V>(m: Map<K, V[]>, k: K, v: V) => void (m.get(k)?.push(v) ?? m.set(k, [v]));
 
-export function findIssues(tracks: Resource[]): Issues {
+export function findIssues(tracks: Resource[], countOf?: (t: Resource) => SongCount): Issues {
   const byName = new Map<string, Spot[]>();
   const unnamed = new Map<string, Spot[]>();
   tracks.forEach((track, index) => {
@@ -39,7 +42,7 @@ export function findIssues(tracks: Resource[]): Issues {
     push(k ? byName : unnamed, k ?? track.id, { index, track });
   });
 
-  const issues: Issues = { unavailable: [], dupes: [] };
+  const issues: Issues = { unavailable: [], dupes: [], skipped: [] };
   // The same Apple Music song can carry another title in your library, so ids count on their own too.
   const byId = new Map<string, Spot[]>();
   tracks.forEach((track, index) => isPlayable(track) && push(byId, catalogIdOf(track) ?? track.id, { index, track }));
@@ -69,6 +72,13 @@ export function findIssues(tracks: Resource[]): Issues {
   }
   for (const spots of byId.values()) if (spots.length > 1 && !spots.every((s) => grouped.has(s.index))) add("same", spots.filter((s) => !grouped.has(s.index)).length > 1 ? spots.filter((s) => !grouped.has(s.index)) : spots);
 
+  if (countOf) {
+    tracks.forEach((track, index) => {
+      const count = countOf(track);
+      if (isPlayable(track) && oftenSkipped(count)) issues.skipped.push({ key: `s:${track.id}`, spot: { index, track }, count });
+    });
+    issues.skipped.sort((a, b) => b.count.skips - a.count.skips || a.spot.index - b.spot.index);
+  }
   issues.unavailable.sort((a, b) => a.spot.index - b.spot.index);
   issues.dupes.sort((a, b) => (a.kind === b.kind ? a.spots[0].index - b.spots[0].index : a.kind === "same" ? -1 : 1));
   return issues;
@@ -76,9 +86,10 @@ export function findIssues(tracks: Resource[]): Issues {
 
 /** Without the ones you chose to keep as they are. */
 export function openIssues(all: Issues, ignored: Set<string>): Issues {
-  return { unavailable: all.unavailable.filter((x) => !ignored.has(x.key)), dupes: all.dupes.filter((x) => !ignored.has(x.key)) };
+  const open = <T extends { key: string }>(list: T[]) => list.filter((x) => !ignored.has(x.key));
+  return { unavailable: open(all.unavailable), dupes: open(all.dupes), skipped: open(all.skipped) };
 }
-export const issueKeys = (i: Issues): string[] => [...i.unavailable.map((x) => x.key), ...i.dupes.map((x) => x.key)];
+export const issueKeys = (i: Issues): string[] => [...i.unavailable, ...i.dupes, ...i.skipped].map((x) => x.key);
 
 /** The best stand-in for a song that's gone, or null if nothing is clearly the same song. */
 export function pickReplacement(gone: Resource, candidates: Resource[]): Resource | null {

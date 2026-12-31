@@ -1,5 +1,6 @@
 // Dev harness: install the mock MusicKit, then boot the real UI.
 import { createMockMusicKit } from "./mock-musickit";
+import { updateErrorMessage, type UpdateState } from "../main/updateRules";
 
 const instance = createMockMusicKit();
 (window as unknown as { MusicKit: unknown }).MusicKit = { getInstance: () => instance };
@@ -88,7 +89,59 @@ let toneUrl: string | null = null;
   };
 };
 
+// In-app updates. window.__mockUpdate("available" | "downloading" | "ready" | "latest" |
+// "offline" | "none" | "limited" | "badfile" | "dev") fakes a state; "Check for
+// updates" finds what __mockUpdate last set up (default: a newer version).
+const mockNotes = "• Faster search\n• Fixes for lyrics\n\nThanks for using Orchard.";
+let updateState: UpdateState = { phase: "idle", current: "0.1.0" };
+let updateListener: (s: UpdateState) => void = () => {};
+let updateTimer: ReturnType<typeof setInterval> | undefined;
+let updateOnCheck = "available";
+const setUpdate = (patch: Partial<UpdateState>) => {
+  updateState = { ...updateState, error: undefined, percent: undefined, ...patch };
+  updateListener(updateState);
+  return updateState;
+};
+const fakeUpdate = (name: string) => {
+  clearInterval(updateTimer);
+  updateOnCheck = name;
+  const found = { version: "0.2.0", notes: mockNotes };
+  const none = { version: undefined, notes: undefined };
+  if (name === "available") return setUpdate({ phase: "available", ...found });
+  if (name === "ready") return setUpdate({ phase: "ready", ...found });
+  if (name === "latest") return setUpdate({ phase: "latest", ...none });
+  if (name === "dev") return setUpdate({ phase: "unsupported", ...none });
+  if (name === "offline") return setUpdate({ phase: "idle", ...none, error: updateErrorMessage(new Error("net::ERR_INTERNET_DISCONNECTED"), "check") });
+  if (name === "none") return setUpdate({ phase: "idle", ...none, error: updateErrorMessage({ statusCode: 404 }, "check") });
+  if (name === "limited") return setUpdate({ phase: "idle", ...none, error: updateErrorMessage({ statusCode: 429 }, "check") });
+  if (name === "badfile") return setUpdate({ phase: "available", ...found, error: updateErrorMessage({ code: "ERR_CHECKSUM_MISMATCH" }, "download") });
+  let percent = 0;
+  setUpdate({ phase: "downloading", percent, ...found });
+  updateTimer = setInterval(() => {
+    percent += 5;
+    if (percent < 100) setUpdate({ phase: "downloading", percent });
+    else fakeUpdate("ready");
+  }, 250);
+  return updateState;
+};
+(window as unknown as { __mockUpdate: unknown }).__mockUpdate = fakeUpdate;
+const mockUpdates = {
+  get: async () => updateState,
+  check: async () => {
+    setUpdate({ phase: "checking" });
+    setTimeout(() => fakeUpdate(updateOnCheck), 600);
+    return updateState;
+  },
+  download: async () => fakeUpdate("downloading"),
+  install: async () => setUpdate({ phase: "installing" }),
+  onState: (cb: (s: UpdateState) => void) => {
+    updateListener = cb;
+    return () => {};
+  },
+};
+
 (window as unknown as { orchardNative: unknown }).orchardNative = {
+  update: mockUpdates,
   local: {
     folders: async () => mockFolders,
     addFolder: async () => mockFolders,
@@ -105,6 +158,7 @@ let toneUrl: string | null = null;
     countAudio: async (paths: string[]) => paths.length,
     pathForFile: () => "",
   },
+  memory: async () => ({ total: 520, app: 170, page: 210, graphics: 140 }),
   // Backups: kept under localStorage "mock.backup" (one file).
   backup: {
     save: async (json: string) => (localStorage.setItem("mock.backup", json), true),

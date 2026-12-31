@@ -1,7 +1,7 @@
 /**
- * Playlist cleanup review: songs you can't play and songs that are in a
- * playlist more than once. Nothing is chosen for you, and nothing changes
- * until you press Apply.
+ * Playlist cleanup review: songs you can't play, songs that are in a
+ * playlist more than once, and songs you skip or never play. Nothing is
+ * chosen for you, and nothing changes until you press Apply.
  */
 import { useEffect, useMemo, useState } from "react";
 import { applyChanges, countSpotsLeft, findIssues, type Change, type Issues, type Spot } from "../lib/cleanup";
@@ -9,7 +9,8 @@ import { catalogIdOf } from "../lib/ids";
 import { formatTime } from "../lib/queue";
 import type { Resource } from "../musickit/types";
 import { clearIgnored, findReplacement, ignoredCount, ignoreIssue, markCleanupSeen, visibleIssues } from "../state/cleanup";
-import { readCache } from "../state/collections";
+import { countingSince, songCount, unplayedIn, unplayedSongsFrom } from "../state/plays";
+import { readCache, revalidate } from "../state/collections";
 import { cleanPlaylist, undoReorder } from "../state/membership";
 import { notify } from "../state/player";
 import { Artwork } from "./Artwork";
@@ -33,12 +34,17 @@ function CleanupReview({ id, name }: { id: string; name: string }) {
   const [busy, setBusy] = useState("");
   const [error, setError] = useState("");
   const [result, setResult] = useState<Result | null>(null);
+  const [showUnplayed, setShowUnplayed] = useState(false);
   const [version, setVersion] = useState(0); // bumps when something is ignored
 
   const load = async () => {
-    const c = await readCache("playlist", id);
-    setTracks(c?.tracks ?? []);
-    setChoices(new Map());
+    try {
+      const c = (await readCache("playlist", id)) ?? (await revalidate("playlist", id));
+      setTracks(c.tracks);
+      setChoices(new Map());
+    } catch (err) {
+      setError(`Couldn't load this playlist (${errText(err)}). Close this and try again.`);
+    }
   };
   useEffect(() => {
     void load();
@@ -46,11 +52,12 @@ function CleanupReview({ id, name }: { id: string; name: string }) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [id]);
 
-  const all = useMemo(() => (tracks ? findIssues(tracks) : null), [tracks]);
+  const all = useMemo(() => (tracks ? findIssues(tracks, songCount) : null), [tracks]);
   // eslint-disable-next-line react-hooks/exhaustive-deps
   const issues: Issues | null = useMemo(() => all && visibleIssues(id, all), [all, id, version]);
+  const quiet = useMemo(() => (tracks ? unplayedIn(tracks) : []), [tracks]);
   const present = useMemo(() => new Set((tracks ?? []).map(catalogIdOf).filter(Boolean)), [tracks]);
-  if (!tracks || !issues) return <p className="modal-text">Checking…</p>;
+  if (!tracks || !issues) return <p className="modal-text">{error || "Checking…"}</p>;
 
   const choose = (index: number, change: Change | null) =>
     setChoices((c) => {
@@ -59,8 +66,11 @@ function CleanupReview({ id, name }: { id: string; name: string }) {
       else next.delete(index);
       return next;
     });
-  const ignore = (key: string, spots: Spot[]) => {
+  /** "Keep" keeps every song under that key, even one marked for removal in another section. */
+  const ignore = (key: string) => {
     ignoreIssue(id, key);
+    const spots = [...issues.unavailable, ...issues.skipped].filter((x) => x.key === key).map((x) => x.spot);
+    spots.push(...issues.dupes.filter((d) => d.key === key).flatMap((d) => d.spots));
     spots.forEach((s) => choose(s.index, null));
     setVersion((v) => v + 1);
   };
@@ -98,7 +108,17 @@ function CleanupReview({ id, name }: { id: string; name: string }) {
     setBusy("");
   };
 
-  const { unavailable, dupes } = issues;
+  const { unavailable, dupes, skipped } = issues;
+  const removeButton = (index: number) => {
+    const c = choices.get(index);
+    const on = !!c && "remove" in c;
+    return (
+      <button className={`btn small-btn ${on ? "btn-danger" : ""}`} disabled={!!busy} aria-pressed={on} onClick={() => choose(index, on ? null : { remove: true })}>
+        {on ? "Will remove" : "Remove"}
+      </button>
+    );
+  };
+  const date = (ms: number) => new Date(ms).toLocaleDateString("en-US", { month: "long", day: "numeric", year: "numeric" });
   /** Songs chosen as a replacement in another row: using one twice would make a new duplicate. */
   const takenBy = (index: number) => new Set([...choices].flatMap(([i, c]) => (i !== index && "replace" in c ? [catalogIdOf(c.replace)] : [])));
   const same = dupes.filter((d) => d.kind === "same");
@@ -123,7 +143,7 @@ function CleanupReview({ id, name }: { id: string; name: string }) {
           </button>
         );
       })}
-      <button className="link cleanup-keep" disabled={!!busy} onClick={() => ignore(d.key, d.spots)}>
+      <button className="link cleanup-keep" disabled={!!busy} onClick={() => ignore(d.key)}>
         Keep all and don't mention again
       </button>
     </div>
@@ -151,7 +171,7 @@ function CleanupReview({ id, name }: { id: string; name: string }) {
         </div>
       )}
 
-      {!unavailable.length && !dupes.length && <div className="empty">Nothing to clean up here.</div>}
+      {!unavailable.length && !dupes.length && !skipped.length && <div className="empty">Nothing to clean up here.</div>}
 
       {unavailable.length > 0 && (
         <section>
@@ -159,23 +179,13 @@ function CleanupReview({ id, name }: { id: string; name: string }) {
           <p className="muted small">Apple has taken these down, or they aren't offered in your region.</p>
           {unavailable.slice(0, MAX_ROWS).map((u) => (
             <div className="cleanup-group" key={`${u.key}@${u.spot.index}`}>
-              {row(
-                u.spot,
-                <button
-                  className={`btn small-btn ${"remove" in (choices.get(u.spot.index) ?? {}) ? "btn-danger" : ""}`}
-                  disabled={!!busy}
-                  aria-pressed={"remove" in (choices.get(u.spot.index) ?? {})}
-                  onClick={() => choose(u.spot.index, "remove" in (choices.get(u.spot.index) ?? {}) ? null : { remove: true })}
-                >
-                  {"remove" in (choices.get(u.spot.index) ?? {}) ? "Will remove" : "Remove"}
-                </button>
-              )}
+              {row(u.spot, removeButton(u.spot.index))}
               {u.elsewhere ? (
                 <p className="cleanup-sub muted small">A copy that plays is already in this playlist, at number {nf.format(u.elsewhere.index + 1)}.</p>
               ) : (
                 <Replacement gone={u.spot.track} present={present} taken={takenBy(u.spot.index)} change={choices.get(u.spot.index)} busy={!!busy} onChoose={(c) => choose(u.spot.index, c)} />
               )}
-              <button className="link cleanup-keep" disabled={!!busy} onClick={() => ignore(u.key, [u.spot])}>
+              <button className="link cleanup-keep" disabled={!!busy} onClick={() => ignore(u.key)}>
                 Keep and don't mention again
               </button>
             </div>
@@ -198,6 +208,45 @@ function CleanupReview({ id, name }: { id: string; name: string }) {
           {more(similar.length)}
         </section>
       )}
+      {skipped.length > 0 && (
+        <section>
+          <h4>Often skipped ({nf.format(skipped.length)})</h4>
+          <p className="muted small">You pressed Next in the first half of these almost every time they came up. Counted in Orchard only, since {date(countingSince())}.</p>
+          {skipped.slice(0, MAX_ROWS).map((x) => (
+            <div className="cleanup-group" key={`${x.key}@${x.spot.index}`}>
+              {row(x.spot, removeButton(x.spot.index))}
+              <p className="cleanup-sub muted small">
+                Skipped {nf.format(x.count.skips)} times, {x.count.plays ? `played ${x.count.plays === 1 ? "once" : `${nf.format(x.count.plays)} times`}` : "never played through"}.
+              </p>
+              <button className="link cleanup-keep" disabled={!!busy} onClick={() => ignore(x.key)}>
+                Keep and don't mention again
+              </button>
+            </div>
+          ))}
+          {more(skipped.length)}
+        </section>
+      )}
+      <section>
+        <h4>Not played lately</h4>
+        {Date.now() < unplayedSongsFrom() ? (
+          <p className="muted small">
+            Orchard started counting on {date(countingSince())}. From {date(unplayedSongsFrom())}, songs you haven't played since then can be listed here.
+          </p>
+        ) : quiet.length === 0 ? (
+          <p className="muted small">Everything here has been played since {date(countingSince())}.</p>
+        ) : (
+          <>
+            <p className="muted small">
+              {songs(quiet.length)} not played since {date(countingSince())}, oldest in your library first. Plays on other devices count when Apple's Recently Played showed them, so a few may be missing.{" "}
+              <button className="link accent" onClick={() => setShowUnplayed((v) => !v)}>
+                {showUnplayed ? "Hide" : "Show them"}
+              </button>
+            </p>
+            {showUnplayed && quiet.slice(0, MAX_ROWS).map((s) => <div key={s.index}>{row(s, removeButton(s.index))}</div>)}
+            {showUnplayed && more(quiet.length)}
+          </>
+        )}
+      </section>
       {hidden > 0 && (
         <button
           className="link cleanup-keep"

@@ -1,6 +1,7 @@
 /**
  * Playlist cleanup: keeps a list of what's worth a look in your own playlists
- * (songs that can't be played, songs that are in there twice), and looks up
+ * (songs that can't be played, are in there twice, or nearly always get
+ * skipped), and looks up
  * stand-ins. It never changes a playlist: that only happens when you apply
  * your choices in the review window (components/CleanupReview.tsx).
  */
@@ -11,6 +12,7 @@ import { api, storefront } from "../musickit/bridge";
 import type { Resource } from "../musickit/types";
 import { collectionUpdated, readCache } from "./collections";
 import { canEdit, libraryStore } from "./membership";
+import { isKeyOf, playsChanged, playsReady, songCount } from "./plays";
 import { createStore } from "./store";
 
 const SAVE_KEY = "cleanup.v1";
@@ -35,7 +37,7 @@ const loaded = cacheGet<Saved>(SAVE_KEY).then((s) => {
 });
 const save = () => void cacheSet(SAVE_KEY, { ignored: [...ignored], seen: [...seen] } satisfies Saved);
 
-export const countIssues = (i: Issues | undefined) => (i ? i.unavailable.length + i.dupes.length : 0);
+export const countIssues = (i: Issues | undefined) => (i ? i.unavailable.length + i.dupes.length + i.skipped.length : 0);
 
 function show(pid: string): void {
   const found = all.get(pid);
@@ -47,8 +49,8 @@ function show(pid: string): void {
 }
 
 async function check(pid: string, tracks: Resource[]): Promise<void> {
-  await loaded;
-  all.set(pid, findIssues(tracks));
+  await Promise.all([loaded, playsReady()]);
+  all.set(pid, findIssues(tracks, songCount));
   show(pid);
 }
 
@@ -65,6 +67,15 @@ export function startCleanup(): void {
   started = true;
   const editable = (id: string) => canEdit(libraryStore.get().playlists.find((p) => p.id === id));
   collectionUpdated.add((kind, id, value) => kind === "playlist" && editable(id) && checkSoon(id, value.tracks));
+  // A song you just played or skipped can join or leave the list.
+  playsChanged.add((key) => {
+    void (async () => {
+      for (const pid of [...all.keys()]) {
+        const c = await readCache("playlist", pid);
+        if (c?.tracks.some((t) => isKeyOf(key, t))) checkSoon(pid, c.tracks);
+      }
+    })();
+  });
   const saved = async () => {
     for (const p of libraryStore.get().playlists) {
       if (all.has(p.id) || !canEdit(p)) continue;

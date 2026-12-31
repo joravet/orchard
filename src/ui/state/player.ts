@@ -525,7 +525,11 @@ export async function togglePlay(): Promise<void> {
   }
 }
 
+/** Told when you press Next, while the song you're leaving is still the current one. */
+export const userSkipped = new Set<() => void>();
+
 export async function next(): Promise<void> {
+  userSkipped.forEach((fn) => fn());
   cancelNetRecovery();
   pendingSeek = null;
   restoredStart = null;

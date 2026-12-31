@@ -36,6 +36,8 @@ export function QueuePanel({ onClose }: { onClose: () => void }) {
   const history = pos > 0 ? queue.slice(0, pos) : [];
   const current = pos >= 0 ? queue[pos] : undefined;
   const upcoming = queue.slice(pos + 1);
+  const shown = Math.min(MAX_SHOWN, upcoming.length);
+  const rows = useRowWindow(listRef, rowsRef, shown, `${pos} ${showHistory}`);
 
   useEffect(() => {
     currentRef.current?.scrollIntoView({ block: "nearest" });
@@ -92,10 +94,11 @@ export function QueuePanel({ onClose }: { onClose: () => void }) {
           </span>
         </div>
         {upcoming.length === 0 && <div className="empty small">Nothing queued.</div>}
-        <div className="queue-upnext" ref={rowsRef}>
-          {withStableKeys(upcoming.slice(0, MAX_SHOWN)).map(({ entry, key }, i) => (
-            <QueueRow key={key} entry={entry} index={pos + 1 + i} kind="upcoming" onDragStart={startDrag} dragging={drag?.id === entry.id && drag.from === pos + 1 + i} />
-          ))}
+        <div className="queue-upnext" ref={rowsRef} style={{ paddingTop: rows.start * rows.height, paddingBottom: (shown - rows.end) * rows.height }}>
+          {withStableKeys(upcoming.slice(0, rows.end)).slice(rows.start).map(({ entry, key }, n) => {
+            const i = pos + 1 + rows.start + n;
+            return <QueueRow key={key} entry={entry} index={i} kind="upcoming" onDragStart={startDrag} dragging={drag?.id === entry.id && drag.from === i} />;
+          })}
           {drag && <div className="drop-line" style={{ top: drag.lineY - 1 }} />}
         </div>
         {drag && (
@@ -109,6 +112,39 @@ export function QueuePanel({ onClose }: { onClose: () => void }) {
       <QueueFooter upcoming={upcoming} />
     </aside>
   );
+}
+
+/**
+ * Which Up Next rows to draw: the ones on screen and a few around them. All 400
+ * at once are 9,000 elements (about 25 MB). `layout` changes when rows move
+ * for another reason than scrolling.
+ */
+function useRowWindow(listRef: React.RefObject<HTMLDivElement | null>, rowsRef: React.RefObject<HTMLDivElement | null>, count: number, layout: string) {
+  const [win, setWin] = useState({ start: 0, end: 40, height: 56 });
+  useEffect(() => {
+    const list = listRef.current;
+    if (!list) return;
+    const update = () => {
+      const box = rowsRef.current;
+      if (!box) return;
+      const height = box.querySelector<HTMLElement>(".queue-item")?.offsetHeight || 56;
+      const above = list.getBoundingClientRect().top - box.getBoundingClientRect().top;
+      // In steps of 8 rows, so scrolling doesn't redraw the panel at every row.
+      const start = Math.max(0, Math.floor((above / height - 8) / 8) * 8);
+      const end = Math.max(start, Math.ceil(((above + list.clientHeight) / height + 8) / 8) * 8);
+      setWin((w) => (w.start === start && w.end === end && w.height === height ? w : { start, end, height }));
+    };
+    update();
+    list.addEventListener("scroll", update, { passive: true });
+    const resized = new ResizeObserver(update);
+    resized.observe(list);
+    return () => {
+      list.removeEventListener("scroll", update);
+      resized.disconnect();
+    };
+  }, [listRef, rowsRef, count, layout]);
+  const start = Math.min(win.start, Math.max(0, count - 1));
+  return { start, end: Math.min(count, Math.max(win.end, start + 1)), height: win.height };
 }
 
 type QueueDrag = { from: number; to: number; id: string; label: string; lineY: number; x: number; y: number };
@@ -135,9 +171,10 @@ function useQueueDrag() {
       const row = box?.querySelector<HTMLElement>(".queue-item");
       if (!box || !row) return;
       // Rows are all the same height; the panel only shows the first few hundred.
-      const count = box.querySelectorAll(".queue-item").length;
+      const { queue, position } = playerStore.get();
+      const first = Math.max(-1, position) + 1;
+      const count = Math.min(MAX_SHOWN, queue.length - first);
       const slot = Math.max(0, Math.min(count, Math.round((y - box.getBoundingClientRect().top) / row.offsetHeight)));
-      const first = playerStore.get().position + 1;
       current = { from, to: first + slot, id: entry.id, label: entry.title, lineY: slot * row.offsetHeight, x, y };
       setDrag(current);
     };

@@ -5,6 +5,7 @@
  */
 import { contextBridge, ipcRenderer, webFrame, webUtils } from "electron";
 import { METRICS_STUB } from "./metricsStub";
+import type { UpdateState } from "./updateRules";
 
 // Before Apple's scripts run (main world).
 if (/(^|\.)music\.apple\.com$/.test(location.hostname)) void webFrame.executeJavaScript(METRICS_STUB).catch(() => {});
@@ -53,6 +54,8 @@ contextBridge.exposeInMainWorld("orchardNative", {
   },
   /** Clear the sign-in cookies and Apple's caches (Settings → About → Reset everything). */
   resetSession: () => ipcRenderer.invoke("orchard:reset-session") as Promise<boolean>,
+  /** Memory in use, in MB (Settings → About). */
+  memory: () => ipcRenderer.invoke("orchard:memory") as Promise<{ total: number; app: number; page: number; graphics: number } | null>,
   /** Daily safety copies of the Listen List and settings. */
   backup: {
     save: (json: string) => ipcRenderer.invoke("orchard:backup:save", json) as Promise<boolean>,
@@ -60,6 +63,19 @@ contextBridge.exposeInMainWorld("orchardNative", {
   },
   /** Fetch a text file from an allow-listed host (AutoEQ headphone profiles). */
   fetchText: (url: string) => ipcRenderer.invoke("orchard:fetch-text", url),
+
+  // --- in-app updates (installed app only). No arguments: the page can't choose what or from where. ---
+  update: {
+    get: () => ipcRenderer.invoke("orchard:update:get"),
+    check: () => ipcRenderer.invoke("orchard:update:check"),
+    download: () => ipcRenderer.invoke("orchard:update:download"),
+    install: () => ipcRenderer.invoke("orchard:update:install"),
+    onState: (cb: (state: UpdateState) => void) => {
+      const h = (_e: unknown, state: UpdateState) => cb(state);
+      ipcRenderer.on("orchard:update:state", h);
+      return () => ipcRenderer.removeListener("orchard:update:state", h);
+    },
+  },
 
   // --- local files ---
   local: {

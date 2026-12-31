@@ -24,14 +24,19 @@ function openDb(): Promise<IDBDatabase> {
   return dbPromise;
 }
 
+/** Like cacheGet, but a failed read throws: undefined really means "nothing saved". */
+export async function cacheRead<T>(key: string): Promise<T | undefined> {
+  const db = await openDb();
+  return new Promise<T | undefined>((resolve, reject) => {
+    const req = db.transaction(STORE, "readonly").objectStore(STORE).get(key);
+    req.onsuccess = () => resolve(req.result as T | undefined);
+    req.onerror = () => reject(req.error);
+  });
+}
+
 export async function cacheGet<T>(key: string): Promise<T | undefined> {
   try {
-    const db = await openDb();
-    return await new Promise<T | undefined>((resolve, reject) => {
-      const req = db.transaction(STORE, "readonly").objectStore(STORE).get(key);
-      req.onsuccess = () => resolve(req.result as T | undefined);
-      req.onerror = () => reject(req.error);
-    });
+    return await cacheRead<T>(key);
   } catch (err) {
     console.warn("[orchard] cache read failed", err);
     return undefined;

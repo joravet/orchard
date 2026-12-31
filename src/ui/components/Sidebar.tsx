@@ -15,8 +15,10 @@ import { ChevronRight, FolderIcon, FriendsIcon, ListTodoIcon, Disc, Gear, Home, 
 import { releasesStore, startReleaseSchedule, unseenCount } from "../state/releases";
 import { openSettings, uiStore } from "../state/ui";
 import { startCleanup, cleanupStore } from "../state/cleanup";
+import { openCleanup } from "./CleanupReview";
 import { loadStats } from "../state/stats";
 import { loadSocial, socialStore } from "../state/social";
+import { updateStore, updateWaiting } from "../state/update";
 
 /** Reload the playlist list; a failure shows under Playlists (the last good list stays). */
 const refreshPlaylists = () => void loadPlaylists().catch(() => {});
@@ -54,6 +56,12 @@ export function Sidebar() {
       {extra}
     </div>
   );
+
+  const update = useStoreSelector(updateStore, (u) => updateWaiting(u));
+  const openUpdates = () => {
+    saveSetting("settings.category", "about");
+    openSettings(true);
+  };
 
   const releases = useStore(releasesStore);
   const newCount = unseenCount(releases);
@@ -159,7 +167,7 @@ export function Sidebar() {
                     { label: "Open in New Tab", action: () => openTab({ name: "playlist", id: p.id }) },
                     { label: pinStore.get().pins.some((x) => x.id === p.id) ? "Unpin" : "Pin", action: () => togglePin(p) },
                     ...(canDeletePlaylist(p)
-                      ? (["separator", { label: "Delete Playlist…", danger: true, action: () => void confirmDeletePlaylist(p) }] as MenuItem[])
+                      ? ([{ label: "Clean Up…", action: () => openCleanup(p) }, "separator", { label: "Delete Playlist…", danger: true, action: () => void confirmDeletePlaylist(p) }] as MenuItem[])
                       : []),
                   ])
                 }
@@ -167,7 +175,7 @@ export function Sidebar() {
               >
                 <Artwork template={p.attributes?.artwork?.url} size={22} seed={p.attributes?.name} />
                 <Marquee>{p.attributes?.name}</Marquee>
-                {toReview[p.id] && <span className="nav-dot" role="img" aria-label="Has songs to review" title="Has duplicate or unavailable songs to review" />}
+                {toReview[p.id] && <span className="nav-dot" role="img" aria-label="Has songs to review" title="Has songs to review: duplicate, unavailable or often skipped" />}
               </button>
             );
           })}
@@ -184,6 +192,12 @@ export function Sidebar() {
         </div>
       </nav>
       <div className="sidebar-foot">
+        {update && (
+          <button className="nav-item update-hint" onClick={openUpdates}>
+            <Refresh />
+            <Marquee>{update}</Marquee>
+          </button>
+        )}
         <button className={`nav-item ${settingsOpen ? "active" : ""}`} onClick={() => openSettings(!settingsOpen)}>
           <Gear />
           <Marquee>Settings</Marquee>

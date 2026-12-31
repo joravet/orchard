@@ -16,9 +16,17 @@ import { setupBackups } from "./backup";
 import { registerLocalScheme, setupLocalFiles } from "./local";
 import { assetPath, launchedHidden, setupDesktop, shouldHideOnClose } from "./extras";
 import { setupLastfm } from "./lastfm";
+import { memoryUse } from "./memory";
 import { METRICS_STUB } from "./metricsStub";
+import { setupUpdates } from "./update";
 
-const APPLE_MUSIC_URL = "https://music.apple.com/";
+/**
+ * The page under Orchard's UI. Its search page rather than its home page: the
+ * same app and MusicKit, without the dozen moving covers and rows of artwork
+ * that cost hundreds of MB, unseen. (index.tsx goes to the home page if this
+ * one ever stops working.)
+ */
+const APPLE_MUSIC_URL = "https://music.apple.com/search";
 const PARTITION = "persist:orchard";
 const BG_COLOR = "#0c0c0f";
 
@@ -607,6 +615,11 @@ function registerIpc(): void {
     return true;
   });
   setupBackups();
+  // Settings → About: how much memory Orchard uses (null while its window isn't on screen).
+  ipcMain.handle("orchard:memory", (event) => {
+    const win = BrowserWindow.fromWebContents(event.sender);
+    return win && win.isVisible() && !win.isMinimized() ? memoryUse(app.getAppMetrics()) : null;
+  });
   ipcMain.on("orchard:open-external", (_e, url: unknown) => {
     if (typeof url === "string") openExternalSafely(url);
   });
@@ -674,6 +687,9 @@ app.commandLine.appendSwitch("autoplay-policy", "no-user-gesture-required");
 // throttle, and that shows up as stalled song starts and audio segments that
 // time out mid-song. TCP is what every network handles reliably.
 app.commandLine.appendSwitch("disable-quic");
+// Orchard never records video. Without this, the first song played makes the
+// graphics process load every video encoder on the PC (about 100 MB).
+app.commandLine.appendSwitch("disable-accelerated-video-encode");
 app.userAgentFallback = chromeUserAgent();
 registerLocalScheme();
 const APP_ID = "dev.orchard.music";
@@ -733,6 +749,7 @@ if (!app.requestSingleInstanceLock()) {
     mainWindow = createMainWindow();
     mainWindow.on("closed", () => (mainWindow = null));
     setupDesktop(() => mainWindow);
+    setupUpdates(() => mainWindow, logEvent);
 
     app.on("activate", () => {
       if (BrowserWindow.getAllWindows().length === 0) mainWindow = createMainWindow();

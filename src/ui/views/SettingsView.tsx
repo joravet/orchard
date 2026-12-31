@@ -21,6 +21,7 @@ import type { DesktopPrefs } from "../native";
 import { confirmDialog } from "../components/Modal";
 import { libraryStore, loadPlaylists } from "../state/membership";
 import { reloadLibraryData, resetEverything } from "../state/reset";
+import { checkForUpdate, downloadUpdate, installUpdate, updateStore, updateWaiting } from "../state/update";
 
 type Category = "audio" | "eq" | "appearance" | "general" | "local" | "lastfm" | "discord" | "about";
 
@@ -36,6 +37,7 @@ const CATEGORIES: { id: Category; label: string; sub: string; icon: ReactNode }[
 ];
 
 export function SettingsView() {
+  const update = useStoreSelector(updateStore, (u) => updateWaiting(u));
   const [cat, setCat] = useState<Category>(() => loadSetting("settings.category", "audio"));
   const scrollRef = useContext(ScrollContext);
   const choose = (c: Category) => {
@@ -51,7 +53,10 @@ export function SettingsView() {
           <button key={c.id} className={`set-cat ${cat === c.id ? "active" : ""}`} onClick={() => choose(c.id)}>
             <span className="set-cat-icon">{c.icon}</span>
             <span className="set-cat-text">
-              <span className="set-cat-label">{c.label}</span>
+              <span className="set-cat-label">
+                {c.label}
+                {c.id === "about" && update && <span className="nav-dot update-dot" role="img" aria-label="Update available" />}
+              </span>
               <span className="set-cat-sub">{c.sub}</span>
             </span>
           </button>
@@ -515,11 +520,104 @@ function AboutSection() {
           <span className={`pill ${status.widevine.ok ? "ok" : "bad"}`}>{status.widevine.ok ? "OK" : "Missing"}</span>
         </Row>
         <Row title="Version" desc={`Orchard ${status.version} · Electron ${status.electron} · Chromium ${status.chrome} · ${status.platform}`} />
+        <MemoryRow />
       </Group>
+      <Updates />
       <ConnectionCheck />
       <EngineCheck />
       <Troubleshooting />
     </div>
+  );
+}
+
+function Updates() {
+  const u = useStore(updateStore);
+  const busy = u.phase === "checking" || u.phase === "downloading" || u.phase === "installing";
+  const percent = u.percent ?? 0;
+  const status =
+    u.phase === "unsupported"
+      ? "Updates apply to the installed app. This copy is run from the source code."
+      : u.phase === "checking"
+        ? "Checking…"
+        : u.phase === "latest"
+          ? "You have the latest version."
+          : u.phase === "available"
+            ? `Orchard ${u.version} is available.`
+            : u.phase === "downloading"
+              ? `Downloading Orchard ${u.version}… ${percent}%`
+              : u.phase === "ready"
+                ? `Orchard ${u.version} is downloaded. Restart to update now, or it installs when you quit.`
+                : u.phase === "installing"
+                  ? "Restarting to update…"
+                  : "Orchard checks GitHub for a new version every few hours.";
+  return (
+    <Group title="Updates">
+      <Row title={`Orchard ${u.current}`} desc={<span role="status">{status}</span>}>
+        {u.phase === "unsupported" || u.phase === "downloading" ? undefined : u.phase === "ready" || u.phase === "installing" ? (
+          <button className="btn btn-primary small-btn" onClick={installUpdate} disabled={busy}>
+            Restart and update
+          </button>
+        ) : u.phase === "available" ? (
+          <button className="btn btn-primary small-btn" onClick={downloadUpdate}>
+            Download
+          </button>
+        ) : (
+          <button className="btn small-btn" onClick={checkForUpdate} disabled={busy}>
+            Check for updates
+          </button>
+        )}
+      </Row>
+      {u.phase === "downloading" && (
+        <div className="set-row">
+          <div className="update-bar" role="progressbar" aria-label="Download progress" aria-valuemin={0} aria-valuemax={100} aria-valuenow={percent}>
+            <i style={{ width: `${percent}%` }} />
+          </div>
+        </div>
+      )}
+      {u.error && (
+        <div className="set-row">
+          <div className="set-row-desc" role="status">
+            {u.error}
+          </div>
+          {u.phase === "available" && (
+            <div className="set-row-control">
+              <button className="btn small-btn" onClick={checkForUpdate}>
+                Check again
+              </button>
+            </div>
+          )}
+        </div>
+      )}
+      {u.version && u.notes && (
+        <Row title={`What's new in ${u.version}`} stack>
+          <div className="update-notes" tabIndex={0}>
+            {u.notes}
+          </div>
+        </Row>
+      )}
+    </Group>
+  );
+}
+
+/** Memory in use, updated every few seconds while this page is open. */
+function MemoryRow() {
+  const [use, setUse] = useState<Awaited<ReturnType<NonNullable<typeof native.memory>>>>(null);
+  useEffect(() => {
+    if (!native.memory) return;
+    let alive = true;
+    const read = () => void native.memory!().then((m) => alive && m && setUse(m), () => {});
+    read();
+    const t = setInterval(read, 3000);
+    return () => {
+      alive = false;
+      clearInterval(t);
+    };
+  }, []);
+  if (!use) return null;
+  return (
+    <Row title="Memory" desc={`Page ${use.page} MB · Graphics ${use.graphics} MB · App ${use.app} MB`}>
+      <span className="pill">{use.total} MB</span>
+    </Row>
   );
 }
 
