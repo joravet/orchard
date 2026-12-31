@@ -46,27 +46,40 @@
     "productName": "Orchard",
     "electronVersion": "44.5.1+wvcus",
     "electronDownload": {
-      "mirror": "https://github.com/castlabs/electron-releases/releases/download/v"
+      "mirror": "https://github.com/castlabs/electron-releases/releases/download/"
     },
     "files": [
-      "dist/**/*",
-      "assets/**/*",
-      "package.json"
+      "dist/main/*.js",
+      "dist/ui/orchard-ui.js",
+      "assets/icon.ico",
+      "assets/icon.png",
+      "assets/tray.png",
+      "assets/tray@2x.png",
+      "package.json",
+      "!node_modules/**/*"
     ],
+    "npmRebuild": false,
+    "publish": null,
     "directories": {
       "output": "release"
     },
     "afterSign": "scripts/vmp-sign.cjs",
+    "artifactBuildStarted": "scripts/vmp-sign.cjs",
     "win": {
       "target": [
-        "nsis",
-        "dir"
+        "nsis"
       ],
       "icon": "assets/icon.ico"
     },
     "nsis": {
-      "oneClick": false,
-      "allowToChangeInstallationDirectory": true
+      "artifactName": "Orchard-Setup-${version}.${ext}",
+      "oneClick": true,
+      "perMachine": false,
+      "allowElevation": false,
+      "packElevateHelper": false,
+      "deleteAppDataOnUninstall": false,
+      "differentialPackage": false,
+      "include": "scripts/installer.nsh"
     }
   }
 }

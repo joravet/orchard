@@ -5,7 +5,8 @@
  *
  * Usage:
  *   npm run vmp:dev   -> signs node_modules/electron/dist so `npm start` works
- *   npm run dist      -> runs automatically as electron-builder's afterSign hook
+ *   npm run dist      -> runs automatically as electron-builder's afterSign hook;
+ *                        the build stops if the app can't be signed and verified
  *
  * One-time setup:
  *   python -m pip install --upgrade castlabs-evs
@@ -37,13 +38,15 @@ function signPackage(dir) {
       "[vmp] castlabs-evs not found. Install it with:\n" +
         "        python -m pip install --upgrade castlabs-evs\n" +
         "        python -m castlabs_evs.account signup\n" +
-        "      then re-run this step. Skipping VMP signing for now."
+        "      then re-run this step."
     );
     return false;
   }
   const [cmd, pre] = py;
   console.log(`[vmp] Signing ${dir}`);
-  const r = spawnSync(cmd, [...pre, "-m", "castlabs_evs.vmp", "sign-pkg", dir], { stdio: "inherit" });
+  // Without a terminal there's nobody to answer a login prompt: fail, don't hang.
+  const noAsk = process.stdin.isTTY ? [] : ["--no-ask"];
+  const r = spawnSync(cmd, [...pre, "-m", "castlabs_evs.vmp", ...noAsk, "sign-pkg", dir], { stdio: "inherit" });
   if (r.status !== 0) {
     console.warn("[vmp] Signing failed - see output above.");
     return false;
@@ -51,17 +54,47 @@ function signPackage(dir) {
   return true;
 }
 
-// electron-builder afterSign hook (runs after code signing, which is the order
-// castLabs requires on Windows).
-module.exports = async function afterSign(context) {
-  signPackage(context.appOutDir);
-};
+function verifyPackage(dir) {
+  const [cmd, pre] = findPython();
+  return spawnSync(cmd, [...pre, "-m", "castlabs_evs.vmp", "verify-pkg", dir], { stdio: "inherit" }).status === 0;
+}
+
+const signed = new Set();
+
+// electron-builder afterSign hook (runs after the exe's icon and version info
+// are written and any code signing, which is the order castLabs requires on
+// Windows). An unsigned build only plays 30-second previews, so fail instead
+// of producing an installer from it.
+async function afterSign(context) {
+  const dir = context.appOutDir;
+  if (!signPackage(dir) || (process.platform !== "linux" && !verifyPackage(dir))) {
+    throw new Error(
+      "VMP signing failed, so no installer was built (it would only play 30-second previews). " +
+        "See the [vmp] messages above. If your castLabs login has expired, run: python -m castlabs_evs.account reauth"
+    );
+  }
+  signed.add(context.electronPlatformName);
+}
+
+// electron-builder skips afterSign when it does no signing step at all; don't
+// let that turn into an installer either.
+async function artifactBuildStarted() {
+  if (process.platform === "win32" && !signed.has("win32")) {
+    throw new Error("The app was not VMP-signed (the afterSign hook didn't run), so no installer was built.");
+  }
+}
+
+module.exports = afterSign;
+module.exports.afterSign = afterSign;
+module.exports.artifactBuildStarted = artifactBuildStarted;
 
 // CLI usage
 if (require.main === module) {
   if (process.argv.includes("--dev")) {
-    const dist = path.join(__dirname, "..", "node_modules", "electron", "dist");
-    process.exit(signPackage(dist) ? 0 : 1);
+    const electron = path.join(__dirname, "..", "node_modules", "electron");
+    // Electron is downloaded on first use; fetch it now so there's something to sign.
+    if (spawnSync(process.execPath, [path.join(electron, "install.js")], { stdio: "inherit" }).status !== 0) process.exit(1);
+    process.exit(signPackage(path.join(electron, "dist")) ? 0 : 1);
   } else {
     const dir = process.argv[2];
     if (!dir) {

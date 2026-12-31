@@ -264,7 +264,9 @@ function createMainWindow(): BrowserWindow {
     const relaunch = app.isPackaged ? `"${process.execPath}"` : `"${process.execPath}" "${app.getAppPath()}"`;
     win.setAppDetails({
       appId: APP_ID,
-      appIconPath: assetPath("icon.ico"),
+      // Windows reads this itself and can't look inside app.asar, so the
+      // installed app points at the icon built into its exe.
+      appIconPath: app.isPackaged ? process.execPath : assetPath("icon.ico"),
       appIconIndex: 0,
       relaunchCommand: relaunch,
       relaunchDisplayName: "Orchard",

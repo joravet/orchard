@@ -68,6 +68,26 @@ npm start
 
 Without the signing step, Apple only plays 30-second previews. Run `npm run vmp:dev` again whenever Electron is reinstalled.
 
+## Install it as an app
+
+With the setup above done, build the installer:
+
+```powershell
+npm run dist
+```
+
+It creates `release\Orchard-Setup-<version>.exe`. Quit Orchard first (from the tray icon too), then run it. It installs for your Windows account only, needs no admin rights, adds desktop and Start menu shortcuts, and opens Orchard.
+
+The installed app uses the same settings and sign-in as `npm start`, so there's nothing to set up again. If you used `npm run shortcut` before, the installer replaces those shortcuts (without the Ctrl+Alt+O hotkey); if you pinned Orchard to the taskbar, unpin it and pin the installed one.
+
+The build signs the app with your castLabs account and stops if it can't. If the login has expired, run `python -m castlabs_evs.account reauth`, then `npm run dist` again.
+
+**Updating:** get the new code, run `npm install` and `npm run dist`, quit Orchard, and run the new installer. It upgrades in place.
+
+**Uninstalling:** use Windows Settings → Apps → Installed apps. Your settings, sign-in, Listen List and backups stay in `%APPDATA%\Orchard`; delete that folder if you want them gone too.
+
+**"Windows protected your PC":** the installer isn't code-signed, so if you download it or copy it from another PC, Windows may warn about an unknown publisher. Choose **More info → Run anyway**, and only do that for an installer you trust.
+
 ## Development
 
 | Command | What it does |
@@ -76,7 +96,7 @@ Without the signing step, Apple only plays 30-second previews. Run `npm run vmp:
 | `npm run typecheck` | TypeScript check |
 | `npm run lint` | ESLint |
 | `npm run start:debug` | Launch with DevTools open |
-| `npm run dist` | Build a Windows installer |
+| `npm run dist` | Build a Windows installer (see above) |
 
 The code is split into `src/main` (Electron main process), `src/ui` (React app), and `src/dev` (mock library). The logic that can be tested on its own lives in `src/ui/lib`.
 
