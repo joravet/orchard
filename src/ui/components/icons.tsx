@@ -7,6 +7,7 @@ import type { SVGProps } from "react";
 import {
   AudioLines,
   Check as LCheck,
+  ChartColumn,
   ChevronDown as LChevronDown,
   ChevronLeft as LChevronLeft,
   ChevronRight as LChevronRight,
@@ -142,6 +143,7 @@ export const PaletteIcon = wrap(Palette);
 export const InfoIcon = wrap(Info);
 export const UserIcon = wrap(UserRound);
 export const FriendsIcon = wrap(UsersRound);
+export const StatsIcon = wrap(ChartColumn);
 export const FolderIcon = wrap(FolderOpen);
 export const MoonIcon = wrap(Moon);
 export const ListTodoIcon = wrap(ListTodo);

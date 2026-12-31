@@ -12,6 +12,7 @@
 import { mk } from "../musickit/bridge";
 import { PlaybackState, RepeatMode, type MKMediaItem, type MusicKitInstance, type Resource } from "../musickit/types";
 import { artworkUrl, isPlayable, moveItem, preparePlayable, shuffleKeepFirst, songId } from "../lib/queue";
+import { forgetStats } from "./stats";
 import { createStore, loadSetting, saveSetting } from "./store";
 import { cacheGet, cacheSet, slimTrack } from "../lib/cache";
 import { chooseWindow, findInQueue, matchesItem, planUpNext, sameWindow, type SaveWindow } from "../lib/playqueue";
@@ -1167,6 +1168,7 @@ export async function signOut(): Promise<void> {
   await engine?.stop();
   await mk().unauthorize();
   playerStore.set({ authorized: false });
+  await forgetStats().catch(() => {});
 }
 
 // ---------------------------------------------------------------------------

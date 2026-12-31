@@ -20,6 +20,7 @@ export type Route =
   | { name: "new" }
   | { name: "local" }
   | { name: "listen" }
+  | { name: "stats" }
   | { name: "friends" }
   | { name: "friend"; id: string };
 
@@ -170,6 +171,7 @@ const FIXED: Partial<Record<Route["name"], string>> = {
   new: "New",
   local: "Local Files",
   listen: "Listen List",
+  stats: "Stats",
   friends: "Friends",
 };
 

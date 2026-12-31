@@ -608,11 +608,46 @@ async function music(path: string, params: Record<string, unknown> = {}, options
         albums: { data: albums.filter(hit).slice(0, 12) },
       },
     };
+  } else if (path.startsWith("/v1/me/music-summaries")) {
+    result = mockSummary(path.split("/")[4] ?? "", params);
   } else {
     console.warn("[mock] unhandled", path, params);
     result = { data: [] };
   }
   return delay({ data: result });
+}
+
+/**
+ * Listening stats, shaped like Apple's: the running month is a 404, a month's
+ * "top-songs" is the year's list again, and monthly songs have no link.
+ * window.__mockNoStats = true: an account without any.
+ */
+function mockSummary(id: string, params: Record<string, unknown>): ApiPage {
+  const now = new Date();
+  const Y = now.getFullYear();
+  if ((window as unknown as { __mockNoStats?: boolean }).__mockNoStats) return { data: [] };
+  if (!id) return { data: [{ id: `year-${Y}`, type: "music-summaries" }] };
+  const [kind, y, m] = id.split("-");
+  const month = Number(m);
+  const first = Number(y) === Y ? 1 : 4;
+  if (Number(y) < Y - 1 || (kind === "month" && (month < first || (Number(y) === Y && month > now.getMonth())))) throw Object.assign(new Error("404"), { status: 404 });
+  const minutesOf = (n: number) => 6000 + ((n * 7919) % 8000);
+  const until = Number(y) === Y ? now.getMonth() + 1 : 12;
+  const minutes = kind === "month" ? minutesOf(month) : Array.from({ length: until - first + 1 }, (_, i) => minutesOf(first + i)).reduce((a, b) => a + b, 0);
+  const from = new Date(Number(y), (kind === "month" ? month : first) - 1, 2).toISOString();
+  const to = new Date(Number(y), (kind === "month" ? month : until) - 1, kind === "month" ? 26 : Math.max(1, now.getDate() - 1)).toISOString();
+  const at = (i: number, top: number) => ({ firstPlayed: from, lastPlayed: to, playCount: Math.round(top / (1 + i * 0.12)), listenTimeInMinutes: Math.round((top * 4) / (1 + i * 0.12)) });
+  const pick = kind === "month" ? month * 40 : 0;
+  const songs = allSongs.filter((s) => s.attributes?.playParams).slice(pick, pick + 100).map((s) => s.attributes!.playParams!.catalogId!);
+  const views: Record<string, unknown[]> = {
+    "top-artists": catArtists.slice(0, 20).map((a, i) => ({ id: `a${i}`, type: "artist-period-summaries", attributes: at(i, kind === "month" ? 120 : 900), relationships: { artist: { data: [a] } } })),
+    "top-albums": catAlbums.slice(0, 14).map((a, i) => ({ id: `l${i}`, type: "album-period-summaries", attributes: at(i, 60), relationships: { album: { data: [a] } } })),
+    "top-genres": ["Hip-Hop", "Alternative", "Pop", "J-Pop", "Indie Rock", "R&B/Soul", "Rock", "Electronic"].map((genreName, i) => ({ id: `g${i}`, type: "genre-period-summaries", attributes: { ...at(i, 700), genreName } })),
+    "top-songs": songs.map((s, i) => ({ id: btoa(`${id}-song-${s}`), type: "song-period-summaries", attributes: at(i, 52), relationships: { song: { data: [{ id: s, type: "songs" }] } } })),
+    "top-songs-for-months": songs.slice(0, 30).map((s, i) => ({ id: btoa(`${id}-monthly-song-${s}`), type: "monthly-song-period-summaries", attributes: at(i, 23) })),
+  };
+  const asked = String(params.views ?? "").split(",").filter((v) => views[v] && !(kind === "year" && v === "top-songs-for-months"));
+  return { data: [{ id, type: "music-summaries", attributes: { listenTimeInMinutes: minutes, uniqueSongCount: 2400, uniqueArtistCount: 700 }, views: Object.fromEntries(asked.map((v) => [v, { data: views[v] }])) } as unknown as Resource] };
 }
 
 // ---------------------------------------------------------------------------

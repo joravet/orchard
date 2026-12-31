@@ -74,6 +74,15 @@ MusicKit has no public "remove from queue" API, so `removeFromQueue` tries Music
 - **Last.fm** (Settings → Last.fm): scrobbling for Apple Music and local files ("now playing", scrobble at half the song or 4 minutes, offline queue), optional love sync. You create a free API key; the secret is stored and used only in the main process (`src/main/lastfm.ts`).
 - **Headphone correction** (Settings → Equalizer): AutoEQ profiles for thousands of headphones (or paste any EqualizerAPO `ParametricEQ.txt`), applied as up to 10 parametric filters before your EQ.
 
+## Stats
+
+**Stats** in the sidebar shows how much you listened and to what, by year and by month: hours, average day, different songs and artists, and your top songs, artists, albums and genres. Click a bar in the chart to see one month. Top songs can be played, shuffled or added to a playlist.
+
+- The numbers are the ones Apple Music keeps for your account, so listening **outside Orchard counts too**. If a device is missing, check that "Use Listening History" is on in its Music settings.
+- Apple counts plays with some delay; the page says which play is the latest one counted.
+- Apple doesn't publish the running month. Its hours are worked out from the year's total and drawn as a striped bar; its lists appear when the month is over.
+- Orchard saves a copy a little after it starts, so past months and years stay even if Apple drops them. Signing out removes the copy.
+
 ## Launching Orchard like a normal app
 
 ```powershell

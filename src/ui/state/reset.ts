@@ -23,7 +23,7 @@ export async function reloadLibraryData(): Promise<void> {
 }
 
 export async function resetEverything(): Promise<void> {
-  await cacheDeleteWhere(isLibraryCopy).catch(() => 0);
+  await cacheDeleteWhere((key) => isLibraryCopy(key) || key.startsWith("stats.")).catch(() => 0);
   try {
     await mk().unauthorize();
   } catch {

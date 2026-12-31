@@ -11,10 +11,11 @@ import { Artwork } from "./Artwork";
 import { SearchBox } from "./TopBar";
 import { openContextMenu, type MenuItem } from "./ContextMenu";
 import { canDeletePlaylist, confirmDeletePlaylist } from "./playlistActions";
-import { ChevronRight, FolderIcon, FriendsIcon, ListTodoIcon, Disc, Gear, Home, ListIcon, Mic, Note, Refresh, Sparkle } from "./icons";
+import { ChevronRight, FolderIcon, FriendsIcon, ListTodoIcon, Disc, Gear, Home, ListIcon, Mic, Note, Refresh, Sparkle, StatsIcon } from "./icons";
 import { releasesStore, startReleaseSchedule, unseenCount } from "../state/releases";
 import { openSettings, uiStore } from "../state/ui";
 import { startCleanup, cleanupStore } from "../state/cleanup";
+import { loadStats } from "../state/stats";
 import { loadSocial, socialStore } from "../state/social";
 
 /** Reload the playlist list; a failure shows under Playlists (the last good list stays). */
@@ -70,6 +71,13 @@ export function Sidebar() {
     return () => clearTimeout(t);
   }, [authorized]);
 
+  // Keep a copy of the listening stats: Apple may drop a year once the next one starts.
+  useEffect(() => {
+    if (!authorized) return;
+    const t = setTimeout(() => void loadStats(), 30_000);
+    return () => clearTimeout(t);
+  }, [authorized]);
+
   const item = (target: Route, label: string, icon: ReactNode, badge?: number) => {
     const active = JSON.stringify(route) === JSON.stringify(target);
     return (
@@ -102,6 +110,7 @@ export function Sidebar() {
         {item({ name: "new" }, "New", <Sparkle />, newCount)}
         {item({ name: "listen" }, "Listen List", <ListTodoIcon />)}
         {item({ name: "friends" }, "Friends", <FriendsIcon />, pendingCount)}
+        {item({ name: "stats" }, "Stats", <StatsIcon />)}
         <div className="nav-scroll">
           {label("library", "Library")}
           {open("library") && (
