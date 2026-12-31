@@ -51,6 +51,8 @@ export function songId(track: Resource): string {
 /** Splits an Apple Music API `next` link ("/v1/...?offset=100") into path + params. */
 export function splitNext(next: string): { path: string; params: Record<string, string> } {
   const url = new URL(next, "https://api.music.apple.com");
+  // Requests carry your sign-in: only ever a path on Apple's API, never "//another.host".
+  if (url.pathname.startsWith("//")) throw new Error("Unexpected next page link from Apple Music");
   const params: Record<string, string> = {};
   url.searchParams.forEach((value, key) => {
     params[key] = value;

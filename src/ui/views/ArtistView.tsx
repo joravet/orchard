@@ -8,6 +8,7 @@ import { VIEW_TITLES, catalogArtistFor, getArtistView, getCatalogArtist } from "
 import { isLibraryId } from "../musickit/library";
 import { fetchAll } from "../musickit/bridge";
 import type { Resource } from "../musickit/types";
+import { lightHtml } from "../lib/lightHtml";
 import { artworkUrlSized, formatTime } from "../lib/queue";
 import { useAsync } from "../lib/hooks";
 import { playTracks, shufflePlay } from "../state/player";
@@ -131,7 +132,7 @@ function CatalogArtist({ id }: { id: string }) {
         {(a.artistBio || a.origin || a.bornOrFormed || a.genreNames?.length) && (
           <section className="about">
             <h2>About {a.name}</h2>
-            {a.artistBio && <p className="about-bio" dangerouslySetInnerHTML={{ __html: a.artistBio.replace(/<(?!\/?(br|i|b|em|strong)\b)[^>]*>/gi, "") }} />}
+            {a.artistBio && <p className="about-bio" dangerouslySetInnerHTML={{ __html: lightHtml(a.artistBio) }} />}
             <dl className="about-facts">
               {a.origin && (
                 <div>

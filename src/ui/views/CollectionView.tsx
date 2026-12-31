@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { Resource } from "../musickit/types";
+import { lightHtml } from "../lib/lightHtml";
 import { artworkUrl, formatTotal, isPlayable } from "../lib/queue";
 import { filterTracks } from "../lib/ids";
 import { DEFAULT_SORT, SORT_OPTIONS, defaultDir, displayMoveToUnderlying, sortAvailable, sortTracks, type SortKey, type SortState } from "../lib/sort";
@@ -365,7 +366,7 @@ function CollectionHeader({
             </button>
           )}
         </div>
-        {desc && <p className="hero-desc" dangerouslySetInnerHTML={{ __html: sanitize(desc) }} />}
+        {desc && <p className="hero-desc" dangerouslySetInnerHTML={{ __html: lightHtml(desc) }} />}
         <div className="hero-actions">
           <button
             className="btn btn-primary"
@@ -498,11 +499,6 @@ function AlbumFooter({ meta, count, totalMs }: { meta: Resource; count: number; 
       {a.copyright && <div className="muted">{a.copyright}</div>}
     </footer>
   );
-}
-
-/** Apple descriptions contain light HTML (<br>, <i>); keep only that. */
-function sanitize(html: string): string {
-  return html.replace(/<(?!\/?(br|i|b|em|strong)\b)[^>]*>/gi, "").replace(/\son\w+="[^"]*"/gi, "");
 }
 
 // --- "Lossless / Dolby Atmos available" badges ---------------------------------------------

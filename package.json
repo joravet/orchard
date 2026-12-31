@@ -25,7 +25,7 @@
     "@types/react": "^19.1.0",
     "@types/react-dom": "^19.1.0",
     "@vitejs/plugin-react": "^5.0.0",
-    "electron": "https://github.com/castlabs/electron-releases#v44.5.1+wvcus",
+    "electron": "https://github.com/castlabs/electron-releases#v44.11.6+wvcus",
     "electron-builder": "^26.0.0",
     "esbuild": "^0.25.0",
     "eslint": "^9.39.5",
@@ -45,7 +45,7 @@
   "build": {
     "appId": "dev.orchard.music",
     "productName": "Orchard",
-    "electronVersion": "44.5.1+wvcus",
+    "electronVersion": "44.11.6+wvcus",
     "electronDownload": {
       "mirror": "https://github.com/castlabs/electron-releases/releases/download/"
     },

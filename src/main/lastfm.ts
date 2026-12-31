@@ -5,7 +5,8 @@
  * Desktop auth flow: auth.getToken -> user approves in the browser ->
  * auth.getSession. Docs: https://www.last.fm/api/desktopauth
  */
-import { app, ipcMain, net, shell } from "electron";
+import { app, net, shell } from "electron";
+import { handle } from "./ipc";
 import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
@@ -62,17 +63,17 @@ async function call(method: string, params: Record<string, string>, opts: { sign
 let pendingToken: string | null = null;
 
 export function setupLastfm(): void {
-  ipcMain.handle("orchard:lastfm:status", () => {
+  handle("orchard:lastfm:status", () => {
     const c = load();
     return { configured: !!c?.apiKey, connected: !!c?.session, user: c?.user ?? null, apiKey: c?.apiKey ?? "" };
   });
-  ipcMain.handle("orchard:lastfm:configure", (_e, apiKey: string, secret: string) => {
+  handle("orchard:lastfm:configure", (_e, apiKey: string, secret: string) => {
     const prev = load();
     save({ apiKey: apiKey.trim(), secret: secret.trim(), ...(prev?.apiKey === apiKey.trim() ? { session: prev.session, user: prev.user } : {}) });
     return true;
   });
   // Step 1: get a token and open Last.fm's approval page.
-  ipcMain.handle("orchard:lastfm:begin", async () => {
+  handle("orchard:lastfm:begin", async () => {
     const res = (await call("auth.getToken", {}, { signed: true })) as { token?: string };
     if (!res.token) throw new Error("Last.fm didn't return a token.");
     pendingToken = res.token;
@@ -81,7 +82,7 @@ export function setupLastfm(): void {
     return true;
   });
   // Step 2: after approving in the browser, trade the token for a session.
-  ipcMain.handle("orchard:lastfm:finish", async () => {
+  handle("orchard:lastfm:finish", async () => {
     if (!pendingToken) throw new Error("Start the connection first.");
     const res = (await call("auth.getSession", { token: pendingToken }, { signed: true })) as { session?: { key: string; name: string } };
     if (!res.session?.key) throw new Error("Not approved yet. Approve Orchard on the Last.fm page, then try again.");
@@ -90,13 +91,13 @@ export function setupLastfm(): void {
     pendingToken = null;
     return { user: res.session.name };
   });
-  ipcMain.handle("orchard:lastfm:disconnect", () => {
+  handle("orchard:lastfm:disconnect", () => {
     const c = load();
     if (c) save({ apiKey: c.apiKey, secret: c.secret });
     return true;
   });
   /** Generic call for the page: scrobbles, now playing, love, similar artists... */
-  ipcMain.handle("orchard:lastfm:call", (_e, method: string, params: Record<string, string>, opts: { signed?: boolean; post?: boolean }) => {
+  handle("orchard:lastfm:call", (_e, method: string, params: Record<string, string>, opts: { signed?: boolean; post?: boolean }) => {
     const allowed = /^(track\.(scrobble|updateNowPlaying|love|unlove|getInfo)|artist\.(getSimilar|getInfo|getTopTracks)|user\.(getTopArtists|getRecentTracks|getInfo))$/;
     if (!allowed.test(method)) throw new Error(`Method not allowed: ${method}`);
     return call(method, params, opts);

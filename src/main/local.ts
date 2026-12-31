@@ -6,11 +6,13 @@
  *   - "Import to Apple Music": copy files into Apple Music's auto-add folder
  *   - .lrc sidecar lyrics, show in Explorer
  */
-import { app, dialog, ipcMain, nativeImage, protocol, shell, type BrowserWindow, type Session } from "electron";
+import { app, dialog, nativeImage, protocol, shell, type BrowserWindow, type Session } from "electron";
 import fs from "node:fs";
 import fsp from "node:fs/promises";
 import path from "node:path";
 import { Readable } from "node:stream";
+import { handle, listen } from "./ipc";
+import { isAutoAddFolder, MUSIC_ORIGIN } from "./pageRules";
 import { parseRange } from "./range";
 
 export const LOCAL_SCHEME = "orchard-local";
@@ -72,8 +74,29 @@ function saveFolders(): void {
   }
 }
 
+// Files and folders you picked in a dialog or dropped on the window since
+// Orchard started. The page can only name these, never any other path.
+const picked = new Set<string>();
+const pathKey = (p: string) => path.resolve(p).toLowerCase();
+const remember = (paths: string[]): string[] => (paths.forEach((p) => picked.add(pathKey(p))), paths);
+const strings = (x: unknown): string[] => (Array.isArray(x) ? x.filter((p): p is string => typeof p === "string") : []);
+const onlyPicked = (x: unknown): string[] => strings(x).filter((p) => picked.has(pathKey(p)));
+
+/** The import folder you chose yourself (kept here, so the page can't name another one). */
+const IMPORT_FILE = () => path.join(app.getPath("userData"), "import-folder.json");
+function chosenImportFolder(): string | null {
+  try {
+    const f = JSON.parse(fs.readFileSync(IMPORT_FILE(), "utf8")) as unknown;
+    return typeof f === "string" ? f : null;
+  } catch {
+    return null;
+  }
+}
+const isImportFolder = (f: unknown): f is string => typeof f === "string" && !!f && (f === chosenImportFolder() || isAutoAddFolder(f)) && fs.existsSync(f);
+
 /** Is this path inside one of the chosen folders? (No serving arbitrary files.) */
-function allowed(file: string): boolean {
+function allowed(file: unknown): file is string {
+  if (typeof file !== "string") return false;
   const abs = path.resolve(file);
   if (!AUDIO_EXT.has(path.extname(abs).toLowerCase())) return false;
   return folders.some((f) => {
@@ -265,7 +288,7 @@ export function setupLocalFiles(ses: Session, getWindow: () => BrowserWindow | n
       const size = Math.min(1200, Math.max(32, Number(url.searchParams.get("s")) || 300));
       const img = await coverFor(file, size);
       return img
-        ? new Response(new Uint8Array(img), { headers: { "content-type": "image/jpeg", "cache-control": "max-age=86400", "access-control-allow-origin": "*" } })
+        ? new Response(new Uint8Array(img), { headers: { "content-type": "image/jpeg", "cache-control": "max-age=86400", "access-control-allow-origin": MUSIC_ORIGIN } })
         : new Response("No cover", { status: 404 });
     }
     // Audio. A part of the file must say which part it is (206 + Content-Range),
@@ -276,10 +299,10 @@ export function setupLocalFiles(ses: Session, getWindow: () => BrowserWindow | n
     try {
       size = (await fsp.stat(file)).size;
     } catch {
-      return new Response("Not found", { status: 404, headers: { "access-control-allow-origin": "*" } });
+      return new Response("Not found", { status: 404, headers: { "access-control-allow-origin": MUSIC_ORIGIN } });
     }
     const headers: Record<string, string> = {
-      "access-control-allow-origin": "*",
+      "access-control-allow-origin": MUSIC_ORIGIN,
       "accept-ranges": "bytes",
       "content-type": AUDIO_TYPES[path.extname(file).toLowerCase()] ?? "application/octet-stream",
     };
@@ -292,23 +315,27 @@ export function setupLocalFiles(ses: Session, getWindow: () => BrowserWindow | n
     return new Response(body, { status: range ? 206 : 200, headers });
   });
 
-  ipcMain.handle("orchard:local:folders", () => folders);
-  ipcMain.handle("orchard:local:add-folder", async () => {
+  handle("orchard:local:folders", () => folders);
+  handle("orchard:local:add-folder", async () => {
     const win = getWindow();
     const res = await (win ? dialog.showOpenDialog(win, { properties: ["openDirectory", "multiSelections"], title: "Add music folders" }) : dialog.showOpenDialog({ properties: ["openDirectory", "multiSelections"] }));
     if (res.canceled) return folders;
-    for (const f of res.filePaths) if (!folders.includes(f)) folders.push(f);
+    for (const f of remember(res.filePaths)) if (!folders.includes(f)) folders.push(f);
     saveFolders();
     return folders;
   });
-  ipcMain.handle("orchard:local:remove-folder", (_e, folder: string) => {
+  handle("orchard:local:remove-folder", (_e, folder: string) => {
     folders = folders.filter((f) => f !== folder);
     saveFolders();
     return folders;
   });
-  ipcMain.handle("orchard:local:add-paths", async (_e, paths: string[]) => {
+  // From the preload script, for a file you dropped on the window.
+  listen("orchard:local:dropped", (_e, file: unknown) => {
+    if (typeof file === "string" && path.isAbsolute(file)) remember([file]);
+  });
+  handle("orchard:local:add-paths", async (_e, paths: unknown) => {
     // Dropped folders become library folders; dropped files add their folder.
-    for (const p of paths) {
+    for (const p of onlyPicked(paths)) {
       try {
         const st = await fsp.stat(p);
         const dir = st.isDirectory() ? p : path.dirname(p);
@@ -325,7 +352,7 @@ export function setupLocalFiles(ses: Session, getWindow: () => BrowserWindow | n
     return folders;
   });
 
-  ipcMain.handle("orchard:local:scan", async (event, known: Record<string, { mtime: number; size: number }>) => {
+  handle("orchard:local:scan", async (event, known: Record<string, { mtime: number; size: number }>) => {
     const files: string[] = [];
     for (const f of folders) await walk(f, files);
     const out: LocalTrack[] = [];
@@ -350,7 +377,7 @@ export function setupLocalFiles(ses: Session, getWindow: () => BrowserWindow | n
     return { changed: out, unchanged: [...reuse], total: files.length };
   });
 
-  ipcMain.handle("orchard:local:lrc", async (_e, file: string) => {
+  handle("orchard:local:lrc", async (_e, file: unknown) => {
     if (!allowed(file)) return null;
     const lrc = file.slice(0, file.length - path.extname(file).length) + ".lrc";
     try {
@@ -359,22 +386,30 @@ export function setupLocalFiles(ses: Session, getWindow: () => BrowserWindow | n
       return null;
     }
   });
-  ipcMain.on("orchard:local:show", (_e, file: string) => {
-    if (typeof file === "string" && fs.existsSync(file)) shell.showItemInFolder(file);
+  listen("orchard:local:show", (_e, file: unknown) => {
+    if (allowed(file) && fs.existsSync(file)) shell.showItemInFolder(file);
   });
 
   // --- importing into Apple Music ---
-  ipcMain.handle("orchard:local:import-folder", async (_e, preferred?: string) => {
-    if (preferred && fs.existsSync(preferred)) return preferred;
-    return findImportFolder();
+  handle("orchard:local:import-folder", async (_e, preferred: unknown) => {
+    const chosen = chosenImportFolder();
+    if (isImportFolder(chosen)) return chosen;
+    return isImportFolder(preferred) ? preferred : findImportFolder();
   });
-  ipcMain.handle("orchard:local:pick-import-folder", async () => {
+  handle("orchard:local:pick-import-folder", async () => {
     const win = getWindow();
     const opts = { properties: ["openDirectory"] as "openDirectory"[], title: "Choose Apple Music's “Automatically Add to Apple Music” folder", defaultPath: app.getPath("music") };
     const res = await (win ? dialog.showOpenDialog(win, opts) : dialog.showOpenDialog(opts));
-    return res.canceled ? null : res.filePaths[0];
+    if (res.canceled) return null;
+    const folder = res.filePaths[0];
+    try {
+      fs.writeFileSync(IMPORT_FILE(), JSON.stringify(folder));
+    } catch (err) {
+      console.warn("[orchard] couldn't save the import folder", err);
+    }
+    return folder;
   });
-  ipcMain.handle("orchard:local:pick-files", async () => {
+  handle("orchard:local:pick-files", async () => {
     const win = getWindow();
     const opts = {
       properties: ["openFile", "multiSelections"] as ("openFile" | "multiSelections")[],
@@ -382,11 +417,11 @@ export function setupLocalFiles(ses: Session, getWindow: () => BrowserWindow | n
       filters: [{ name: "Audio", extensions: [...AUDIO_EXT].map((e) => e.slice(1)) }],
     };
     const res = await (win ? dialog.showOpenDialog(win, opts) : dialog.showOpenDialog(opts));
-    return res.canceled ? [] : res.filePaths;
+    return res.canceled ? [] : remember(res.filePaths);
   });
-  ipcMain.handle("orchard:local:import", async (event, paths: string[], folder: string) => {
-    if (!folder || !fs.existsSync(folder)) throw new Error("Apple Music's auto-add folder wasn't found.");
-    const files = await collectAudio(paths);
+  handle("orchard:local:import", async (event, paths: unknown, folder: unknown) => {
+    if (!isImportFolder(folder)) throw new Error("Apple Music's auto-add folder wasn't found.");
+    const files = await collectAudio(strings(paths).filter((p) => picked.has(pathKey(p)) || allowed(p)));
     let copied = 0;
     const failed: string[] = [];
     for (const f of files) {
@@ -400,5 +435,5 @@ export function setupLocalFiles(ses: Session, getWindow: () => BrowserWindow | n
     }
     return { copied, total: files.length, failed };
   });
-  ipcMain.handle("orchard:local:count-audio", async (_e, paths: string[]) => (await collectAudio(paths)).length);
+  handle("orchard:local:count-audio", async (_e, paths: unknown) => (await collectAudio(onlyPicked(paths))).length);
 }

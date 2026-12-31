@@ -9,15 +9,17 @@
  *   3. Once the page is up we inject our React UI bundle (dist/ui/orchard-ui.js),
  *      which hides Apple's interface and drives the page's MusicKit instance.
  */
-import { app, BrowserWindow, components, crashReporter, ipcMain, Menu, net, screen, session, shell, type Session } from "electron";
+import { app, BrowserWindow, components, crashReporter, Menu, net, screen, session, shell, type Session } from "electron";
 import fs from "node:fs";
 import path from "node:path";
 import { setupBackups } from "./backup";
 import { registerLocalScheme, setupLocalFiles } from "./local";
 import { assetPath, launchedHidden, setupDesktop, shouldHideOnClose } from "./extras";
 import { setupLastfm } from "./lastfm";
+import { answerOnly, handle, listen } from "./ipc";
 import { memoryUse } from "./memory";
 import { METRICS_STUB } from "./metricsStub";
+import { isAppleHost, isMusicPage, isSignInHost, mayCheck, mayRequest, MUSIC_ORIGIN, pageCsp } from "./pageRules";
 import { setupUpdates } from "./update";
 
 /**
@@ -52,23 +54,6 @@ function chromeUserAgent(): string {
   return `Mozilla/5.0 (${platform}) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/${major}.0.0.0 Safari/537.36`;
 }
 
-function isAppleHost(rawUrl: string): boolean {
-  try {
-    const { protocol, hostname } = new URL(rawUrl);
-    return protocol === "https:" && (hostname === "apple.com" || hostname.endsWith(".apple.com"));
-  } catch {
-    return false;
-  }
-}
-
-function isMusicAppHost(rawUrl: string): boolean {
-  try {
-    return new URL(rawUrl).hostname === "music.apple.com";
-  } catch {
-    return false;
-  }
-}
-
 function openExternalSafely(rawUrl: string): void {
   try {
     const { protocol } = new URL(rawUrl);
@@ -96,8 +81,9 @@ function configureSession(ses: Session): void {
   ses.setUserAgent(chromeUserAgent());
 
   // Our UI is injected into music.apple.com. Apple's Content-Security-Policy can
-  // block parts of it (styles, images from other hosts), so drop the CSP header
-  // for the music.apple.com document only.
+  // block parts of it (styles, images from other hosts), so for the
+  // music.apple.com document it's cut down to the rules about scripts and
+  // connections (pageRules.ts).
   //
   // Also: songs you uploaded to your library (your own files) aren't streamed
   // like catalog songs; the player loads them straight from a URL on another
@@ -111,16 +97,19 @@ function configureSession(ses: Session): void {
     if (!isDoc && !isMedia) return callback({});
     const headers = { ...(details.responseHeaders ?? {}) };
     if (isDoc) {
+      let apple: string[] = [];
       for (const key of Object.keys(headers)) {
         const lower = key.toLowerCase();
+        if (lower === "content-security-policy") apple = apple.concat(headers[key]);
         if (lower === "content-security-policy" || lower === "content-security-policy-report-only") delete headers[key];
       }
+      headers["Content-Security-Policy"] = [pageCsp(apple)];
     }
     if (isMedia && !details.url.startsWith(`${LOCAL_SCHEME_PREFIX}`)) {
       // Credentialed CORS for the page itself (cookies still go along, as they
       // did for the plain request).
       for (const k of Object.keys(headers)) if (/^access-control-allow-(origin|credentials)$/i.test(k)) delete headers[k];
-      headers["Access-Control-Allow-Origin"] = ["https://music.apple.com"];
+      headers["Access-Control-Allow-Origin"] = [MUSIC_ORIGIN];
       headers["Access-Control-Allow-Credentials"] = ["true"];
     }
     callback({ responseHeaders: headers });
@@ -151,17 +140,14 @@ function configureSession(ses: Session): void {
     if (/aod|itunes|play\.|mvod|amp-api/.test(host)) logEvent(line);
   });
 
-  // Apple's own pages get Chrome's normal permissions (sign-in can depend on
-  // storage/cookie checks); anything else is denied.
-  const fromApple = (url: string | undefined) => !!url && isAppleHost(url);
+  // Apple's own pages get what playing music and signing in need; anything
+  // else, and any other site, is refused (pageRules.ts).
   ses.setPermissionRequestHandler((wc, permission, callback, details) => {
-    const ok = fromApple(details.requestingUrl ?? wc?.getURL());
+    const ok = mayRequest(permission, details.requestingUrl ?? wc?.getURL());
     if (!ok) console.log("[orchard] denied permission", permission, details.requestingUrl);
     callback(ok);
   });
-  ses.setPermissionCheckHandler((wc, _permission, requestingOrigin) =>
-    fromApple(requestingOrigin || wc?.getURL())
-  );
+  ses.setPermissionCheckHandler((wc, permission, requestingOrigin) => mayCheck(permission, requestingOrigin || wc?.getURL()));
 }
 
 // ---------------------------------------------------------------------------
@@ -266,6 +252,8 @@ function createMainWindow(): BrowserWindow {
     },
   });
 
+  answerOnly(win.webContents);
+
   // Taskbar identity: pinning the running window makes a pin that relaunches
   // Orchard (not bare Electron), and launches group under that same pin.
   if (process.platform === "win32") {
@@ -358,11 +346,20 @@ function createMainWindow(): BrowserWindow {
       void completeSignIn(win, child, token);
       return true;
     };
-    const intercept = (event: { preventDefault(): void; url?: string }, url?: string) => {
-      if (tryCapture(event.url ?? url)) event.preventDefault();
+    const intercept = (event: { preventDefault(): void; url: string; isMainFrame: boolean }) => {
+      if (tryCapture(event.url)) event.preventDefault();
+      // This window has no address bar, so it stays on Apple's sites; links to others open in your browser.
+      else if (event.isMainFrame && !isSignInHost(event.url)) {
+        event.preventDefault();
+        openExternalSafely(event.url);
+      }
     };
-    child.webContents.on("will-redirect", (event, url) => intercept(event, url));
-    child.webContents.on("will-navigate", (event, url) => intercept(event, url));
+    child.webContents.on("will-redirect", (event) => intercept(event));
+    child.webContents.on("will-navigate", (event) => intercept(event));
+    child.webContents.setWindowOpenHandler(({ url }) => {
+      openExternalSafely(url);
+      return { action: "deny" };
+    });
     child.webContents.on("did-start-navigation", (event, url) => {
       const e = event as unknown as { url?: string };
       if (tryCapture(e.url ?? url)) child.webContents.stop();
@@ -393,10 +390,17 @@ function createMainWindow(): BrowserWindow {
 
   // Never let the main window wander off music.apple.com.
   win.webContents.on("will-navigate", (event, url) => {
-    if (!isMusicAppHost(url)) {
+    if (!isMusicPage(url)) {
       event.preventDefault();
       openExternalSafely(url);
     }
+  });
+  win.webContents.on("will-redirect", (event) => {
+    if (!event.isMainFrame || isMusicPage(event.url)) return;
+    // Also what a Wi-Fi sign-in page looks like: stay here and try again.
+    event.preventDefault();
+    logEvent("page redirected away from music.apple.com: stopped, retrying in 5s");
+    setTimeout(() => !win.isDestroyed() && win.loadURL(APPLE_MUSIC_URL).catch(() => {}), 5000);
   });
 
   win.webContents.on("console-message", (event) => {
@@ -409,7 +413,7 @@ function createMainWindow(): BrowserWindow {
 
   // Inject (or re-inject after reloads) our UI once Apple's document is ready.
   win.webContents.on("dom-ready", () => {
-    if (!isMusicAppHost(win.webContents.getURL())) return;
+    if (!isMusicPage(win.webContents.getURL())) return;
     win.webContents
       .executeJavaScript(
         `window.addEventListener("message", (e) => {
@@ -486,7 +490,7 @@ function createMainWindow(): BrowserWindow {
 function extractUserToken(rawUrl: string): string | null {
   try {
     const u = new URL(rawUrl);
-    if (u.hostname !== "authorize.music.apple.com") return null;
+    if (u.origin !== "https://authorize.music.apple.com") return null;
     return u.searchParams.get("musicUserToken");
   } catch {
     return null;
@@ -573,7 +577,7 @@ function injectUi(win: BrowserWindow): void {
 // ---------------------------------------------------------------------------
 
 function registerIpc(): void {
-  ipcMain.on("orchard:status", (event) => {
+  listen("orchard:status", (event) => {
     event.returnValue = {
       widevine: widevineStatus,
       platform: process.platform,
@@ -585,7 +589,7 @@ function registerIpc(): void {
   // Lyrics fallback (LRCLIB). Fetched here rather than in the page to avoid
   // cross-origin limits; only lrclib.net's API is reachable through this.
   // Text files from an allow-list (AutoEQ headphone correction profiles on GitHub).
-  ipcMain.handle("orchard:fetch-text", async (_e, url: unknown) => {
+  handle("orchard:fetch-text", async (_e, url: unknown) => {
     const u = new URL(String(url));
     if (u.protocol !== "https:" || u.hostname !== "raw.githubusercontent.com" || !u.pathname.startsWith("/jaakkopasanen/AutoEq/")) {
       throw new Error("Host not allowed");
@@ -594,7 +598,7 @@ function registerIpc(): void {
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
     return res.text();
   });
-  ipcMain.handle("orchard:lrclib", async (_e, endpoint: unknown, params: unknown) => {
+  handle("orchard:lrclib", async (_e, endpoint: unknown, params: unknown) => {
     if (endpoint !== "get" && endpoint !== "search") throw new Error("bad endpoint");
     const url = new URL(`https://lrclib.net/api/${endpoint}`);
     for (const [k, v] of Object.entries((params ?? {}) as Record<string, unknown>)) {
@@ -607,7 +611,7 @@ function registerIpc(): void {
   });
   // Settings → About → Reset everything: sign-in cookies and Apple's caches.
   // (The page itself clears Apple's local storage and databases first, keeping Orchard's own settings.)
-  ipcMain.handle("orchard:reset-session", async () => {
+  handle("orchard:reset-session", async () => {
     const ses = session.fromPartition(PARTITION);
     await ses.clearStorageData({ storages: ["cookies", "cachestorage", "serviceworkers", "shadercache"] });
     await ses.clearCache();
@@ -616,19 +620,19 @@ function registerIpc(): void {
   });
   setupBackups();
   // Settings → About: how much memory Orchard uses (null while its window isn't on screen).
-  ipcMain.handle("orchard:memory", (event) => {
+  handle("orchard:memory", (event) => {
     const win = BrowserWindow.fromWebContents(event.sender);
     return win && win.isVisible() && !win.isMinimized() ? memoryUse(app.getAppMetrics()) : null;
   });
-  ipcMain.on("orchard:open-external", (_e, url: unknown) => {
+  listen("orchard:open-external", (_e, url: unknown) => {
     if (typeof url === "string") openExternalSafely(url);
   });
-  ipcMain.on("orchard:toggle-devtools", (event) => {
+  listen("orchard:toggle-devtools", (event) => {
     BrowserWindow.fromWebContents(event.sender)?.webContents.toggleDevTools();
   });
   // Mini player: small, always on top; restores the previous size after.
   const normalBounds = new WeakMap<BrowserWindow, Electron.Rectangle & { maximized: boolean }>();
-  ipcMain.on("orchard:mini-player", (event, on: unknown) => {
+  listen("orchard:mini-player", (event, on: unknown) => {
     const win = BrowserWindow.fromWebContents(event.sender);
     if (!win) return;
     const overlay = (height: number) => {
@@ -660,10 +664,10 @@ function registerIpc(): void {
       }
     }
   });
-  ipcMain.on("orchard:fullscreen", (event, on: unknown) => {
+  listen("orchard:fullscreen", (event, on: unknown) => {
     BrowserWindow.fromWebContents(event.sender)?.setFullScreen(!!on);
   });
-  ipcMain.on("orchard:title-bar-color", (event, color: unknown, symbolColor: unknown) => {
+  listen("orchard:title-bar-color", (event, color: unknown, symbolColor: unknown) => {
     const win = BrowserWindow.fromWebContents(event.sender);
     if (!win || process.platform === "darwin") return;
     if (typeof color === "string" && typeof symbolColor === "string") {

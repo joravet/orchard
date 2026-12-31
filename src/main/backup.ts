@@ -3,7 +3,8 @@
  * one JSON file a day in userData/backups. The page sends the data; it's
  * otherwise only in the browser storage of music.apple.com.
  */
-import { app, ipcMain } from "electron";
+import { app } from "electron";
+import { handle } from "./ipc";
 import fs from "node:fs";
 import path from "node:path";
 import { backupFiles, backupName, toDelete } from "./backupRules";
@@ -12,7 +13,7 @@ const DIR = () => path.join(app.getPath("userData"), "backups");
 const MAX_CHARS = 10_000_000;
 
 export function setupBackups(): void {
-  ipcMain.handle("orchard:backup:save", async (_e, json: unknown) => {
+  handle("orchard:backup:save", async (_e, json: unknown) => {
     if (typeof json !== "string" || json.length > MAX_CHARS) return false;
     try {
       JSON.parse(json);
@@ -29,7 +30,7 @@ export function setupBackups(): void {
     }
   });
   /** The backups, newest first, one at a time: 0 = the latest. Null when there's none. */
-  ipcMain.handle("orchard:backup:read", async (_e, index: unknown) => {
+  handle("orchard:backup:read", async (_e, index: unknown) => {
     try {
       const name = backupFiles(await fs.promises.readdir(DIR()))[Number(index)];
       return name ? await fs.promises.readFile(path.join(DIR(), name), "utf8") : null;

@@ -88,6 +88,7 @@ async function lrclib(endpoint: "get" | "search", params: Record<string, string 
 
 const clean = (s: string) =>
   s
+    .slice(0, 500)
     .replace(/\s*[([](feat\.?|ft\.?|with)\s[^)\]]*[)\]]/gi, "")
     .replace(/\s*-\s*(single|ep|remaster(ed)?( \d{4})?)$/i, "")
     .trim();

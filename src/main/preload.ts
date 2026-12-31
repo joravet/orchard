@@ -5,6 +5,7 @@
  */
 import { contextBridge, ipcRenderer, webFrame, webUtils } from "electron";
 import { METRICS_STUB } from "./metricsStub";
+import { MUSIC_ORIGIN } from "./pageOrigin";
 import type { UpdateState } from "./updateRules";
 
 // Before Apple's scripts run (main world).
@@ -18,7 +19,7 @@ type Status = {
   chrome: string;
 };
 
-contextBridge.exposeInMainWorld("orchardNative", {
+const bridge = {
   status: (): Status => ipcRenderer.sendSync("orchard:status") as Status,
   openExternal: (url: string) => ipcRenderer.send("orchard:open-external", url),
   toggleDevTools: () => ipcRenderer.send("orchard:toggle-devtools"),
@@ -97,6 +98,13 @@ contextBridge.exposeInMainWorld("orchardNative", {
     import: (paths: string[], folder: string) => ipcRenderer.invoke("orchard:local:import", paths, folder),
     countAudio: (paths: string[]) => ipcRenderer.invoke("orchard:local:count-audio", paths),
     /** Full path of a dropped File (Electron's replacement for File.path). */
-    pathForFile: (file: File) => webUtils.getPathForFile(file),
+    pathForFile: (file: File) => {
+      const path = webUtils.getPathForFile(file);
+      // Only real files you dropped have a path; the main process accepts no others.
+      if (path) ipcRenderer.send("orchard:local:dropped", path);
+      return path;
+    },
   },
-});
+};
+
+if (location.origin === MUSIC_ORIGIN) contextBridge.exposeInMainWorld("orchardNative", bridge);

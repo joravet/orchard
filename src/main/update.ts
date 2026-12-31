@@ -4,7 +4,8 @@
  * the page can only ask to check, download and install - it passes nothing in.
  * Nothing is downloaded without being asked for.
  */
-import { app, ipcMain, type BrowserWindow, type IpcMainInvokeEvent } from "electron";
+import { app, type BrowserWindow } from "electron";
+import { handle as answer } from "./ipc";
 import * as updater from "electron-updater";
 import fs from "node:fs";
 import path from "node:path";
@@ -21,19 +22,8 @@ export function setupUpdates(getWindow: () => BrowserWindow | null, log: (msg: s
     if (win && !win.isDestroyed()) win.webContents.send("orchard:update:state", state);
   };
 
-  // Only Orchard's own window, on Apple Music, may ask.
-  const trusted = (e: IpcMainInvokeEvent) => {
-    const win = getWindow();
-    if (!win || e.sender !== win.webContents || !e.senderFrame || e.senderFrame.parent) return false;
-    try {
-      return new URL(e.senderFrame.url).origin === "https://music.apple.com";
-    } catch {
-      return false;
-    }
-  };
   const handle = (name: string, run: () => void) =>
-    ipcMain.handle(`orchard:update:${name}`, (e) => {
-      if (!trusted(e)) throw new Error("Not allowed");
+    answer(`orchard:update:${name}`, () => {
       run();
       return state;
     });

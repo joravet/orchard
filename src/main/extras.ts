@@ -2,7 +2,8 @@
  * Desktop niceties (main process): tray icon with playback controls,
  * close-to-tray, start with Windows, and Discord Rich Presence.
  */
-import { app, ipcMain, Menu, nativeImage, Tray, type BrowserWindow } from "electron";
+import { app, Menu, nativeImage, Tray, type BrowserWindow } from "electron";
+import { handle, listen } from "./ipc";
 import fs from "node:fs";
 import net from "node:net";
 import path from "node:path";
@@ -80,19 +81,20 @@ export function setupDesktop(getWindow: () => BrowserWindow | null): void {
   };
   applyLogin();
 
-  ipcMain.handle("orchard:prefs:get", () => prefs);
-  ipcMain.handle("orchard:prefs:set", (_e, patch: Partial<Prefs>) => {
-    prefs = { ...prefs, ...patch };
+  handle("orchard:prefs:get", () => prefs);
+  handle("orchard:prefs:set", (_e, patch: Partial<Prefs>) => {
+    prefs = { ...prefs };
+    for (const k of ["closeToTray", "startWithWindows", "startMinimized"] as const) if (typeof patch?.[k] === "boolean") prefs[k] = patch[k];
     savePrefs(prefs);
     applyLogin();
     return prefs;
   });
-  ipcMain.on("orchard:now-playing", (_e, np: { title: string; artist: string; playing: boolean }) => {
-    nowPlaying = np;
+  listen("orchard:now-playing", (_e, np: Partial<typeof nowPlaying> | null) => {
+    nowPlaying = { title: String(np?.title ?? ""), artist: String(np?.artist ?? ""), playing: !!np?.playing };
     buildTray();
   });
 
-  ipcMain.on("orchard:discord", (_e, clientId: string | null, activity: Record<string, unknown> | null) => {
+  listen("orchard:discord", (_e, clientId: string | null, activity: Record<string, unknown> | null) => {
     void discord.update(clientId, activity);
   });
 }
@@ -151,10 +153,16 @@ class DiscordRpc {
       buf = Buffer.concat([buf, chunk]);
       while (buf.length >= 8) {
         const len = buf.readInt32LE(4);
+        if (len < 0 || len > 1_000_000) return void this.sock?.destroy(); // not Discord
         if (buf.length < 8 + len) break;
-        const msg = JSON.parse(buf.subarray(8, 8 + len).toString("utf8"));
+        let msg: { evt?: string } | null = null;
+        try {
+          msg = JSON.parse(buf.subarray(8, 8 + len).toString("utf8"));
+        } catch {
+          /* skip it */
+        }
         buf = buf.subarray(8 + len);
-        if (msg.evt === "READY") {
+        if (msg?.evt === "READY") {
           this.ready = true;
           this.flush();
         }

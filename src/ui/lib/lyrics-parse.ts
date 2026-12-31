@@ -142,15 +142,21 @@ export function parseSongwriters(ttml: string): string[] {
 
 /** A catalog "composerName" ("A, B & C") as a list. */
 export function splitComposers(composer: string | undefined): string[] {
-  if (!composer) return [];
+  if (!composer || composer.length > 5000) return [];
   return [...new Set(composer.split(/\s*(?:,|&|\/|;)\s*/).map((s) => s.trim()).filter(Boolean))];
 }
 
+// Anyone can send lyrics to LRCLIB: one made to be huge must not freeze Orchard.
+const MAX_LYRICS = 500_000;
+const MAX_LINE = 5000;
+
 /** Parses LRC (optionally "enhanced" with <mm:ss.xx> word stamps). */
 export function parseLRC(lrc: string, source = "LRCLIB"): Lyrics | null {
+  if (lrc.length > MAX_LYRICS) return null;
   const lines: LyricLine[] = [];
   let anyWords = false;
   for (const raw of lrc.split(/\r?\n/)) {
+    if (raw.length > MAX_LINE) continue;
     const stamps = [...raw.matchAll(/\[(\d{1,3}:\d{1,2}(?:[.:]\d{1,3})?)\]/g)];
     if (!stamps.length) continue;
     const body = raw.replace(/\[[^\]]*\]/g, "");
@@ -190,6 +196,7 @@ export function parseLRC(lrc: string, source = "LRCLIB"): Lyrics | null {
 }
 
 export function plainLyrics(text: string, source: string): Lyrics | null {
+  if (text.length > MAX_LYRICS) return null;
   const lines = text
     .split(/\r?\n/)
     .map((t) => t.trim())
